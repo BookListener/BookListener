@@ -200,6 +200,7 @@ class TagFieldsFlowTest {
         assertEquals("2", row.seriesNumber)
         assertEquals("Audiobook", row.mediaType) // stik=2
         assertEquals("大难不死的男孩", row.displayName)
+        assertEquals(60_000L, row.durationMs) // v2.2.22：mvhd 时长偏移修正（v0 分支）
 
         // extras：命名空间保留的原始键名
         val extras = runBlocking { dao.getEntryTagExtrasByEntry(entryId) }
@@ -269,6 +270,21 @@ class TagFieldsFlowTest {
         // Q3：序号取自由格式、名回退 ©ser（字段级降级链）
         assertEquals("旧系列名", row.series)
         assertEquals("7", row.seriesNumber)
+    }
+
+    // ---- 场景9：m4a v1 mvhd 时长解析（readDurationMs 修正后 v1 分支）----
+
+    @Test
+    fun `m4a v1 mvhd 时长解析 与自由格式系列共存`() {
+        scan(listOf(sourceFile("probe_ff_v1.m4a")))
+
+        val row = runBlocking { dao.getEntryIndex(entryId) }.single()
+        // v2.2.22：v1 mvhd timescale=44100 duration=6627943 → 150293ms（旧实现恒 0ms）
+        assertEquals(150_293L, row.durationMs)
+        // v1 文件自由格式系列同链路生效（命名空间同源配对）
+        assertEquals("三体", row.series)
+        assertEquals("2", row.seriesNumber)
+        assertEquals("大难不死的男孩", row.displayName)
     }
 
     private fun resource(name: String): ByteArray =

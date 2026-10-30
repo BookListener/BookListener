@@ -43,7 +43,11 @@ object Mp4IlstReader {
     fun readDurationMs(bytes: ByteArray): Long? = runCatching {
         val buf = Reader(bytes)
         val mvhd = findBox(buf, MOOV, MVHD) ?: return null
-        val base = mvhd.first + 8 // 跳过 size+type → version/flags
+        // v2.2.22（问题报告 docs/PROBLEM-REPORT-readDurationMs.md）：mvhd.first 即内容起始
+        // （= box_start+8，version/flags 位置）。旧实现再 +8 会落到 v0 的 modification_time，
+        // 使 version 永读不到 1（v1 分支死代码）、v0 分支误读 rate/volume → 恒 256000ms、
+        // v1 文件恒 0ms。分支偏移（v0: +12/+16；v1: +20/+24）相对 base 即为正确值。
+        val base = mvhd.first
         val version = buf.u8(base)
         val timescale: Long
         val duration: Long
