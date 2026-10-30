@@ -190,7 +190,7 @@ class TagFieldsFlowTest {
 
     @Test
     fun `m4a 同命名空间成对 自由格式系列字段首选`() {
-        scan(listOf(sourceFile("probe_ff_pair.m4a")))
+        scan(listOf(sourceFile("dt_pair.m4a")))
 
         val rows = runBlocking { dao.getEntryIndex(entryId) }
         assertEquals(1, rows.size)
@@ -218,7 +218,7 @@ class TagFieldsFlowTest {
 
     @Test
     fun `m4a 跨命名空间 序号不拼凑 回退标准原子`() {
-        scan(listOf(sourceFile("probe_ff_cross.m4a")))
+        scan(listOf(sourceFile("dt_cross.m4a")))
 
         val row = runBlocking { dao.getEntryIndex(entryId) }.single()
         // 系列名取 nsA 自由格式；序号不取 nsB（跨命名空间禁止），回退 ©sno=1
@@ -236,7 +236,7 @@ class TagFieldsFlowTest {
 
     @Test
     fun `m4a 小写镜像 同命名空间成对命中`() {
-        scan(listOf(sourceFile("probe_ff_lower.m4a")))
+        scan(listOf(sourceFile("dt_lower.m4a")))
 
         val row = runBlocking { dao.getEntryIndex(entryId) }.single()
         assertEquals("三体", row.series)
@@ -252,7 +252,7 @@ class TagFieldsFlowTest {
 
     @Test
     fun `m4a 自由格式仅名 序号回退标准原子`() {
-        scan(listOf(sourceFile("probe_ff_nameonly.m4a")))
+        scan(listOf(sourceFile("dt_nameonly.m4a")))
 
         val row = runBlocking { dao.getEntryIndex(entryId) }.single()
         // Q2：名取自由格式、序号回退 ©sno（字段级降级链）
@@ -264,7 +264,7 @@ class TagFieldsFlowTest {
 
     @Test
     fun `m4a 自由格式仅序号 名回退标准原子`() {
-        scan(listOf(sourceFile("probe_ff_partonly.m4a")))
+        scan(listOf(sourceFile("dt_partonly.m4a")))
 
         val row = runBlocking { dao.getEntryIndex(entryId) }.single()
         // Q3：序号取自由格式、名回退 ©ser（字段级降级链）
@@ -276,7 +276,7 @@ class TagFieldsFlowTest {
 
     @Test
     fun `m4a v1 mvhd 时长解析 与自由格式系列共存`() {
-        scan(listOf(sourceFile("probe_ff_v1.m4a")))
+        scan(listOf(sourceFile("dt_v1.m4b")))
 
         val row = runBlocking { dao.getEntryIndex(entryId) }.single()
         // v2.2.22：v1 mvhd timescale=44100 duration=6627943 → 150293ms（旧实现恒 0ms）
@@ -285,6 +285,50 @@ class TagFieldsFlowTest {
         assertEquals("三体", row.series)
         assertEquals("2", row.seriesNumber)
         assertEquals("大难不死的男孩", row.displayName)
+    }
+
+    // ---- 场景10：m4a 多命名空间成对（skill 真实形态：iTunes + booklistener 同值）----
+
+    @Test
+    fun `m4a 多命名空间成对 取首个成对命名空间 值不冲突`() {
+        scan(listOf(sourceFile("dt_multi_ns.m4a")))
+
+        val row = runBlocking { dao.getEntryIndex(entryId) }.single()
+        assertEquals("三体", row.series)
+        assertEquals("2", row.seriesNumber)
+        assertEquals(60_000L, row.durationMs)
+
+        val keys = runBlocking { dao.getEntryTagExtrasByEntry(entryId) }.map { it.key }.toSet()
+        assertTrue("缺少 ----:com.apple.iTunes:SERIES", "----:com.apple.iTunes:SERIES" in keys)
+        assertTrue("缺少 ----:com.booklistener:SERIES", "----:com.booklistener:SERIES" in keys)
+    }
+
+    // ---- 场景11：m4a 无自由格式 系列回退标准原子（Apple 老生态 ©ser/©sno）----
+
+    @Test
+    fun `m4a 无自由格式 系列回退标准原子`() {
+        scan(listOf(sourceFile("dt_legacy_std.m4a")))
+
+        val row = runBlocking { dao.getEntryIndex(entryId) }.single()
+        assertEquals("三体", row.series)
+        assertEquals("2", row.seriesNumber)
+        assertEquals(60_000L, row.durationMs)
+
+        val extras = runBlocking { dao.getEntryTagExtrasByEntry(entryId) }
+        assertTrue("不应存在自由格式键", extras.none { it.key.startsWith("----") })
+    }
+
+    // ---- 场景12：m4a 无系列标签 系列列为空（正常解析，非解析失败）----
+
+    @Test
+    fun `m4a 无系列标签 系列列为空`() {
+        scan(listOf(sourceFile("dt_noseries.m4a")))
+
+        val row = runBlocking { dao.getEntryIndex(entryId) }.single()
+        assertNull(row.series)
+        assertNull(row.seriesNumber)
+        assertEquals("大难不死的男孩", row.displayName)
+        assertEquals(60_000L, row.durationMs)
     }
 
     private fun resource(name: String): ByteArray =

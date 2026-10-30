@@ -200,8 +200,8 @@ object Mp4IlstReader {
                 val payloadStart = pos + 16 // 跳过 size/type + data 头（8+8）
                 val payloadLen = childEnd - payloadStart
                 return when {
-                    // ---- 自由格式：\0issuer\0name\0value
-                    type == DASHES -> parseFreeForm(buf, payloadStart, payloadLen)
+                    // ---- 自由格式（标准结构 mean/name/data，mutagen/iTunes/Plex/ABS 均此形态）
+                    type == DASHES -> parseFreeFormItem(buf, start, end)
                     typeFlags == 1 -> buf.utf8(payloadStart, payloadLen)
                         ?.takeIf { it.isNotBlank() }?.let { TagEntry(fourcc(type), it, TagFields.SRC_MP4) }
                     typeFlags == 13 || typeFlags == 14 -> TagEntry(
@@ -215,9 +215,16 @@ object Mp4IlstReader {
                         val tot = buf.u16(payloadStart + 4)
                         TagEntry(fourcc(type), "$n/$tot", TagFields.SRC_MP4)
                     }
-                    type == 0x7374696B -> { // stik（常见 2B/4B，前导可能为 0）
-                        val first = buf.u16(payloadStart)
-                        val v = if (first == 0 && payloadLen >= 4) buf.u16(payloadStart + 2) else first
+                    type == 0x7374696B -> { // stik（iTunes 2B/4B 前导可能为 0；mutagen 实测写 1B）
+                        val v = when {
+                            payloadLen == 1 -> buf.u8(payloadStart).toLong()
+                            payloadLen >= 4 -> {
+                                val first = buf.u16(payloadStart)
+                                if (first == 0) buf.u16(payloadStart + 2).toLong() else first.toLong()
+                            }
+                            payloadLen >= 2 -> buf.u16(payloadStart).toLong()
+                            else -> 0L
+                        }
                         TagEntry("stik", v.toString(), TagFields.SRC_MP4)
                     }
                     else -> { // 其他数值原子：按 payload 长度自适应（cpil=1B、多数 4B）
@@ -237,24 +244,38 @@ object Mp4IlstReader {
     }
 
     /**
-     * ---- 解析：payload = \0issuer\0name\0value（空字段表示缺省）。
-     * v2.2.22（spec: m4a-m4b-series-freeform-priority）：保留命名空间（issuer），
-     * 键 = "----:<issuer>:<name>"；issuer 缺省保持旧格式 "----:<name>"（视为独立命名空间）。
+     * ---- 自由格式标准结构解析（v2.2.22 修正，spec: 2026-11-01-freeform-standard-mean-name-data）：
+     * 容器内三个子原子 mean（issuer）/ name（字段名）/ data（值），mutagen/iTunes/Plex/ABS 均此形态。
+     * 旧实现把 data payload 按 "\0issuer\0name\0value" 串联解析（手工构造的非标准格式，已移除）。
+     * mean/name 子原子 payload 前 4B 为 version/flags（通常全零），trim 掉前导 \0 取字符串；
+     * data 子原子 payload 前 8B 为 version/flags+预留，值自偏移 16 起。
+     * 键 = "----:<mean>:<name>"；mean 缺省保持 "----:<name>"（视为独立命名空间）。
+     * 无 name 或无值 → null。
      */
-    private fun parseFreeForm(buf: Reader, start: Int, len: Int): TagEntry? {
-        if (len <= 0) return null
-        val raw = buf.slice(start, len)
-        // 首个字节可能为 \0（mean 缺省）；按 \0 拆分前两段后，余下为值
-        val parts = raw.split('\u0000')
-        val issuer = parts.getOrNull(0)?.takeIf { it.isNotBlank() }
-        val name = parts.getOrNull(1)?.takeIf { it.isNotBlank() }
-        val value = parts.drop(2).joinToString("").takeIf { it.isNotBlank() }
-        val key = when {
-            name == null -> "----"
-            issuer != null -> "----:$issuer:$name"
-            else -> "----:$name"
+    private fun parseFreeFormItem(buf: Reader, start: Int, end: Int): TagEntry? {
+        var mean: String? = null
+        var name: String? = null
+        var value: String? = null
+        var pos = start
+        while (pos + 8 <= end) {
+            buf.seekTo(pos)
+            val size = buf.u32()
+            val type = buf.u32()
+            if (size < 8) break
+            val childEnd = (pos + size).coerceAtMost(end)
+            val payloadLen = childEnd - (pos + 8)
+            when (type) {
+                0x6D65616E /* mean */ ->
+                    mean = buf.slice(pos + 8, payloadLen).trim('\u0000').takeIf { it.isNotBlank() }
+                0x6E616D65 /* name */ ->
+                    name = buf.slice(pos + 8, payloadLen).trim('\u0000').takeIf { it.isNotBlank() }
+                DATA -> value = buf.utf8(pos + 16, payloadLen - 8)?.takeIf { it.isNotBlank() }
+            }
+            pos = childEnd
         }
-        return if (value != null) TagEntry(key, value, TagFields.SRC_MP4) else null
+        if (name == null || value == null) return null
+        val key = if (mean != null) "----:$mean:$name" else "----:$name"
+        return TagEntry(key, value, TagFields.SRC_MP4)
     }
 
     private fun fourcc(type: Int): String {
