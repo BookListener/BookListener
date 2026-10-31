@@ -21,5 +21,5 @@ App 测试 MUST 以**真实工具生成的真实结构文件**作为解析 DT（
 
 #### Scenario: 工具能力边界保留构造
 
-- **WHEN** 形态无真实生成工具（iTunes 章节轨：mutagen 章节只读、环境无 mp4box）
+- **WHEN** 形态无真实生成工具（完整 iTunes 章节轨的 ilst 章节名维度：ffmpeg 章节轨不写 ilst、mutagen 章节只读、环境无 mp4box；时间维度 tref/chap+stts 已由 ffmpeg 真实覆盖）
 - **THEN** 该场景保留构造并在类注释声明边界与证据等级（推演），SPECS §十二记为规范内例外

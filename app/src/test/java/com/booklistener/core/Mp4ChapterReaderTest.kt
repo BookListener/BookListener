@@ -8,11 +8,14 @@ import java.nio.ByteBuffer
 /**
  * m4b 章节解析器测试（spec: m4b-audiobook-chapters）。
  * 驱动形态（真实文件优先，生成器 tools/probe-gen/gen_chapters.py）：
- *  - probe_chapters.m4b：ffmpeg 真实 chpl 章节（mvhd v0 timescale=1000，第一章 0ms / 第二章 1000ms）
+ *  - probe_chapters.m4b：ffmpeg 真实章节（mvhd v0 timescale=1000，第一章 0ms / 第二章 1000ms）。
+ *    字节验证：ffmpeg 同时产出「章节轨（tref/chap 引用 + stts 时间点）与 chpl 并存」——
+ *    时间点来自章节轨 stts（iTunes 路径），章节名在 chpl（走 v2.2.8 chpl 补标题）。
  *  - probe_plain.m4a：ffmpeg 真实无章节文件
  * 保留构造（真实工具无法产出，已注释标注）：
- *  - iTunes 章节轨（tref/chap + stts + ilst 名）：mutagen 1.48.1 章节支持只读（无写入路径）；
- *    ffmpeg 仅产出 chpl；环境无 mp4box/GPAC。四类 iTunes 场景保留字节级构造验证。
+ *  - 完整 iTunes 章节轨的「章节轨 ilst ©nam 逐样本章节名」维度：ffmpeg 章节轨不写 ilst
+ *    （章节名全在 chpl）、mutagen 1.48.1 章节只读（无写入路径）、环境无 mp4box/GPAC；
+ *    带 ilst 名的完整形态场景保留字节级构造验证（时间维度已被真实文件覆盖）。
  *  - 无 mvhd / 畸形短字节：真实文件必有 mvhd、工具不产出损坏文件（畸形由 gen_malformed.py 受控破坏）。
  */
 class Mp4ChapterReaderTest {

@@ -273,7 +273,7 @@ v2.1.9 已删除 `enterFolderWithRecord`（条目级队列 ownerId=entryId）—
   MP4/m4a/m4b 用 mutagen/ffmpeg，mp3 用 mutagen ID3，CUE 用真实 UTF-8/GBK 编码文件。
 - **工具无法真实产出的形态**（iTunes 章节轨、畸形/截断/前导注入等受控破坏）由 `gen_malformed.py` 对真实文件做**确定性字节改写**，不再手工拼 box。
 - 历史教训（v2.2.22 freeform 冲突 / v2.2.24 chpl 单位）：手工构造探针与真实生态脱节，解析器按非标格式开发导致线上解析落空——违反本规范视为解析缺陷。
-- 例外（保留构造且注释声明）：mutagen 1.48.1 章节只读无写入路径、环境无 mp4box → iTunes 章节轨构造场景保留（类注释标注「真实生态仅 Apple 工具产出」）。
+- 例外（保留构造且注释声明）：**仅「章节轨 ilst ©nam 逐样本章节名」维度**无法真实生成——ffmpeg 可真实产出章节轨（tref/chap + stts 时间点）与 chpl 并存（时间维度已真实覆盖，v2.2.24 字节验证），但章节轨不写 ilst；mutagen 1.48.1 章节只读无写入路径、环境无 mp4box → 带 ilst 名的完整 iTunes 形态构造场景保留。
 
 ---
 
