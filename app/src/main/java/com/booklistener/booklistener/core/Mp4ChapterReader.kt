@@ -164,32 +164,25 @@ object Mp4ChapterReader {
 
 /**
  * Nero chpl 章节原子解析（moov → udta → chpl）。
- * 时间轴 = movie timescale（moov/mvhd），换算毫秒；chpl 缺失/结构异常 → 空列表。
+ * v2.2.24：chpl 条目 startTime 单位固定 100ns（1/10,000,000 秒，Nero/ffmpeg/mutagen 生态约定），
+ * 与 mvhd movie timescale 无关——换算毫秒 = ts / 10_000（实测：ffmpeg 1000ms 章节写 10,000,000，
+ * mutagen 读 1.0s，旧实现按 mvhd timescale 换算错 10000 倍）。chpl 缺失/结构异常 → 空列表。
  */
 object ChplChapterReader {
 
     private const val MOOV = 0x6D6F6F76 // 'moov'
     private const val UDTA = 0x75647461 // 'udta'
-    private const val MVHD = 0x6D766864 // 'mvhd'
     private const val CHPL = 0x6368706C // 'chpl'
+    private const val CHPL_NS_PER_MS = 10_000L // 100ns → ms
 
     fun read(bytes: ByteArray): List<Chapter> = runCatching {
         val buf = Mp4BoxReader(bytes)
         val moov = findBoxChain(buf, buf.wholeRange(), MOOV) ?: return emptyList()
-        val timescale = readMovieTimescale(buf, moov) ?: 1000L
         val chpl = findBoxChain(buf, moov, UDTA, CHPL) ?: return emptyList()
-        parseChpl(buf, chpl, timescale)
+        parseChpl(buf, chpl)
     }.getOrElse { emptyList() }
 
-    private fun readMovieTimescale(buf: Mp4BoxReader, moov: IntRange): Long? {
-        val mvhd = findBoxChain(buf, moov, MVHD) ?: return null
-        val boxStart = mvhd.first - 8
-        val version = buf.u8(boxStart + 8)
-        val tsOffset = if (version == 1) boxStart + 28 else boxStart + 20
-        return if (tsOffset + 4 <= buf.size) buf.u32(tsOffset).toLong() and 0xFFFFFFFFL else null
-    }
-
-    private fun parseChpl(buf: Mp4BoxReader, range: IntRange, timescale: Long): List<Chapter> {
+    private fun parseChpl(buf: Mp4BoxReader, range: IntRange): List<Chapter> {
         // payload：version(1) flags(3) unknown(4) count(1) + entries{startTime(8B) titleLen(1) title}
         var pos = range.first + 9
         if (pos > range.last + 1) return emptyList()
@@ -203,7 +196,7 @@ object ChplChapterReader {
             pos += 1
             val title = buf.utf8(pos, len) ?: ""
             pos += len
-            out += Chapter(startMs = ts * 1000 / timescale, title = title)
+            out += Chapter(startMs = ts / CHPL_NS_PER_MS, title = title)
         }
         return out
     }
