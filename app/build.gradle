@@ -13,8 +13,8 @@ android {
         applicationId 'com.booklistener'
         minSdk 26
         targetSdk 34
-        versionCode 120
-        versionName '2.2.22'
+        versionCode 121
+        versionName '2.2.23'
     }
 
     buildTypes {

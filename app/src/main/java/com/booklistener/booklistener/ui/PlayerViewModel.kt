@@ -96,8 +96,10 @@ data class WebDavFormState(
  * - scanning=true：扫描进行中（进度条 + 当前文件 + 重试计数）；
  * - scanning=false 且 failedFiles 非空：扫描完成但有失败 → 模块驻留展示失败清单（直到下次扫描覆盖）；
  * - null：扫描完成且无失败 → 模块消失。
+ * v2.2.23：entryId = 本次扫描归属的文件夹条目 id（文件夹管理主列表按此贴行显示）。
  */
 data class ScanProgressState(
+    val entryId: String,
     val scanning: Boolean,
     val done: Int,
     val total: Int,
@@ -893,21 +895,21 @@ class PlayerViewModel @JvmOverloads constructor(
                 if (loadFromIndex(treeUri.toString(), SourceType.LOCAL) == null) {
                     val result = scanFactory.forLocal().scan(treeUri.toString()) { done, total, currentName, retrying ->
                         _scanProgress.value = ScanProgressState(
-                            scanning = true, done = done, total = total,
+                            entryId = treeUri.toString(), scanning = true, done = done, total = total,
                             currentName = currentName, retryingCount = retrying, failedFiles = emptyList()
                         )
                     }
                     // v2.2.21：完成——有失败驻留（失败清单），无失败消失
+                    // v2.2.23：终态（驻留/null）直接生效，结尾不再清空 _scanProgress（否则驻留丢失）
                     _scanProgress.value = if (result.failedFiles.isNotEmpty()) {
                         ScanProgressState(
-                            scanning = false, done = result.total, total = result.total,
+                            entryId = treeUri.toString(), scanning = false, done = result.total, total = result.total,
                             currentName = null, retryingCount = 0, failedFiles = result.failedFiles
                         )
                     } else null
                 }
             }
             _scanningEntryId.value = null
-            _scanProgress.value = null
             val items = loadFromIndex(treeUri.toString(), SourceType.LOCAL).orEmpty()
             val entry = buildLocalEntry(treeUri, items, _savedEntries.value.firstOrNull { it.id == treeUri.toString() })
             setEntries(entryStore.replace(_savedEntries.value, entry))
@@ -935,23 +937,24 @@ class PlayerViewModel @JvmOverloads constructor(
                         val result = if (entry.isLocal) {
                             scanFactory.forLocal().scan(id) { done, total, currentName, retrying ->
                                 _scanProgress.value = ScanProgressState(
-                                    scanning = true, done = done, total = total,
+                                    entryId = id, scanning = true, done = done, total = total,
                                     currentName = currentName, retryingCount = retrying, failedFiles = emptyList()
                                 )
                             }
                         } else if (entry.sourceType == SourceType.WEBDAV) {
                             scanFactory.forWebDav().scan(entryId = id, rootUri = entry.uri) { done, total, currentName, retrying ->
                                 _scanProgress.value = ScanProgressState(
-                                    scanning = true, done = done, total = total,
+                                    entryId = id, scanning = true, done = done, total = total,
                                     currentName = currentName, retryingCount = retrying, failedFiles = emptyList()
                                 )
                             }
                         } else null
                         // v2.2.21：完成——有失败驻留（失败清单），无失败消失
+                        // v2.2.23：终态直接生效，结尾不再清空 _scanProgress（否则驻留丢失）
                         if (result != null) {
                             _scanProgress.value = if (result.failedFiles.isNotEmpty()) {
                                 ScanProgressState(
-                                    scanning = false, done = result.total, total = result.total,
+                                    entryId = id, scanning = false, done = result.total, total = result.total,
                                     currentName = null, retryingCount = 0, failedFiles = result.failedFiles
                                 )
                             } else null
@@ -963,7 +966,6 @@ class PlayerViewModel @JvmOverloads constructor(
                 _eventMsg.value = getString(MessageCatalog.MSG_SCAN_FAILED, entry.displayName)
             }
             _scanningEntryId.value = null
-            _scanProgress.value = null
             _manageFiles.value = withContext(Dispatchers.IO) { indexStore.load()[id] ?: emptyList() }
             refreshAlbums()
         }
@@ -1641,18 +1643,42 @@ class PlayerViewModel @JvmOverloads constructor(
      */
     fun refreshEntry(entry: SavedEntry) {
         viewModelScope.launch {
+            // v2.2.23：刷新与新增共用进度链路——置 scanningEntryId + onProgress → _scanProgress
+            _scanningEntryId.value = entry.id
+            _scanProgress.value = null
             // v2.2.0：刷新统一走 ScanCoordinator（实时列目录→更新索引），本地/网盘一致
             withContext(Dispatchers.IO) {
                 try {
-                    if (entry.isLocal) {
-                        scanFactory.forLocal().scan(entry.id)
+                    val result = if (entry.isLocal) {
+                        scanFactory.forLocal().scan(entry.id) { done, total, currentName, retrying ->
+                            _scanProgress.value = ScanProgressState(
+                                entryId = entry.id, scanning = true, done = done, total = total,
+                                currentName = currentName, retryingCount = retrying, failedFiles = emptyList()
+                            )
+                        }
                     } else if (entry.sourceType == SourceType.WEBDAV) {
-                        scanFactory.forWebDav().scan(entryId = entry.id, rootUri = entry.uri)
+                        scanFactory.forWebDav().scan(entryId = entry.id, rootUri = entry.uri) { done, total, currentName, retrying ->
+                            _scanProgress.value = ScanProgressState(
+                                entryId = entry.id, scanning = true, done = done, total = total,
+                                currentName = currentName, retryingCount = retrying, failedFiles = emptyList()
+                            )
+                        }
+                    } else null
+                    // v2.2.23：终态——有失败驻留贴行，无失败消失（与新增一致）
+                    if (result != null) {
+                        _scanProgress.value = if (result.failedFiles.isNotEmpty()) {
+                            ScanProgressState(
+                                entryId = entry.id, scanning = false, done = result.total, total = result.total,
+                                currentName = null, retryingCount = 0, failedFiles = result.failedFiles
+                            )
+                        } else null
                     }
                 } catch (e: Exception) {
                     AppLog.e("refresh entry failed: ${entry.id}", e)
+                    _scanProgress.value = null
                 }
             }
+            _scanningEntryId.value = null
             if (entry.isLocal) {
                 val items = indexStore.loadEntry(entry.id).map { it.toAudioItem(SourceType.LOCAL) }
                 val newEntry = buildLocalEntry(Uri.parse(entry.uri), items, prev = entry)

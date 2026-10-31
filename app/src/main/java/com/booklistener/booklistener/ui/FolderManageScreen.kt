@@ -596,8 +596,7 @@ fun FolderManageScreen(
                 textAlign = TextAlign.Center
             )
         } else {
-            // v2.2.21：文件夹管理主列表也显示扫描进度（仅汇总；重试入口在内容文件列表）
-            ScanProgressModule(state = scanProgress, onRetry = null, interactive = false)
+            // v2.2.23：主列表不再全局置顶进度——进度贴到对应的文件夹条目下方（见 items 内）
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 colors = CardDefaults.cardColors(
@@ -612,6 +611,15 @@ fun FolderManageScreen(
                             onOpen = { selectedEntry = entry },
                             onDelete = { pendingDelete = entry }
                         )
+                        // v2.2.23：该条目正在扫描/有失败 → 进度贴行（仅汇总，重试在内容文件列表页）
+                        if (scanProgress?.entryId == entry.id) {
+                            ScanProgressModule(
+                                state = scanProgress,
+                                onRetry = null,
+                                interactive = false,
+                                inlineRow = true
+                            )
+                        }
                         // v2.0.12：管理列表行间格线（同设置页/账号列表风格）
                         HorizontalDivider()
                     }
@@ -627,12 +635,14 @@ fun FolderManageScreen(
  * - 扫描完成但有失败：驻留卡片，点击展开失败清单（每行：文件名 + 完整诊断 + 重试按钮）；
  * - 完成无失败：state=null 不渲染。
  * interactive=false（文件夹管理主列表）：仅显示汇总，不展开/不提供重试（重试入口在内容文件列表）。
+ * v2.2.23：inlineRow=true 时水平缩进 12dp 对齐主列表行内容（贴行展示）。
  */
 @Composable
 private fun ScanProgressModule(
     state: ScanProgressState?,
     onRetry: ((uri: String) -> Unit)? = null,
-    interactive: Boolean = true
+    interactive: Boolean = true,
+    inlineRow: Boolean = false
 ) {
     val s = state ?: return
     var expanded by remember { mutableStateOf(false) }
@@ -644,7 +654,7 @@ private fun ScanProgressModule(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 6.dp)
+            .padding(horizontal = if (inlineRow) 12.dp else 16.dp, vertical = 6.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(bg)
             .clickable(enabled = interactive && !s.scanning && s.failedFiles.isNotEmpty()) {
