@@ -264,9 +264,16 @@ v2.1.9 已删除 `enterFolderWithRecord`（条目级队列 ownerId=entryId）—
 
 ### 3. flow/ 目录场景清单
 - `ScanFlowTest`：普通音频/无tag/非媒体/过小过短/隐藏文件夹/排序/重扫/tag失败
-- `ScanCueFlowTest`：CUE整轨吸收/中文编码/混合目录/FILE不匹配/多CUE/无TITLE/读取失败/重扫稳定
+- `ScanCueFlowTest`：CUE整轨吸收/中文编码（真实 GBK 文件）/混合目录/FILE不匹配/多CUE/无TITLE/读取失败/重扫稳定
 - `PlaybackFlowTest`：进度保存/多专辑进度独立/重扫workId稳定
 - `AlbumFlowTest`：同专辑多作者合并/跨文件夹合并/无tag兜底/多专辑独立/专辑名归一化
+
+### 4. 文件解析探针规范（v2.2.24 确立，spec: 2026-11-01-file-parsing-real-probes）
+- **解析器的 DT 一律用真实工具生成的真实结构文件**（`app/src/test/resources/tagprobe/`，生成器 `tools/probe-gen/` 可复现）：
+  MP4/m4a/m4b 用 mutagen/ffmpeg，mp3 用 mutagen ID3，CUE 用真实 UTF-8/GBK 编码文件。
+- **工具无法真实产出的形态**（iTunes 章节轨、畸形/截断/前导注入等受控破坏）由 `gen_malformed.py` 对真实文件做**确定性字节改写**，不再手工拼 box。
+- 历史教训（v2.2.22 freeform 冲突 / v2.2.24 chpl 单位）：手工构造探针与真实生态脱节，解析器按非标格式开发导致线上解析落空——违反本规范视为解析缺陷。
+- 例外（保留构造且注释声明）：mutagen 1.48.1 章节只读无写入路径、环境无 mp4box → iTunes 章节轨构造场景保留（类注释标注「真实生态仅 Apple 工具产出」）。
 
 ---
 
@@ -366,5 +373,5 @@ v2.1.9 已删除 `enterFolderWithRecord`（条目级队列 ownerId=entryId）—
 - 规则（v2.2.15 修订最终态）：本地扫描 `ILST_EXTS`（m4a/mp4/alac/m4b）只读 moov 区间——`MoovLocator.streamMoovRange` 流式 box 链遍历：**按 size 跳转、不查 type 白名单**（MP4 严格 box 树，size 合法即合法 box，含 uuid/pssh 等未知 box 不应误判，v2.2.15 去白名单；这是对 §十六.1 解析器内部白名单与流式定位的明确区分），mdat 等巨大 box 直接跳过；损坏/越界 box 在**块内搜索 moov 魔数**（v2.2.14 起不再逐字节全文件重对齐，防大文件 CPU 卡死）+ 迭代预算 `MAX_BOX_HEADS`。moov 位于文件任意位置（头/中/尾）均可命中，全程只读 box 头、不读音频数据。标签/章节/时长全部位于 moov，mdat 音频数据不读。
 - moov 区间读取上限 128MB（`MAX_MOOV_BYTES`，v2.2.16）：防定位器误判巨大 moov 区间（随机数据伪 moov + 巨大 size）导致 `readExact` 试图读数百 MB → 卡 + 内存暴涨；moov 正常几 MB~几十 MB，超限放弃读取。
 - 定位失败 → 回退整读**仅限 ≤64MB 文件**（`MOOV_FALLBACK_LIMIT`）；>64MB 大文件定位失败直接判定失败并记诊断（整读必然 OOM，v2.2.6 实测 615MB 整读失败）。
-- 解析（v2.2.19 修订）：m4a/mp4/alac/m4b **全部自研解析、不再调用 Media3 `Mp4Extractor`**——分步诊断铁证（v2.2.18 `probeByPath`）：第2063集 moov 读取全完成（152049B 就绪）、卡在 `extractor.extract`，Media3 对 moov-only 字节在 Android 设备上死循环（JVM 探针 522ms、设备上 >10s 超时），而自研解析器对同字节毫秒级完成。解析链：`Mp4IlstReader`（标签，遍历 ilst 全原子较 Media3 更全，实测 Media3 独有条目=[]；`----` 自由格式按标准 mean/name/data 三子原子解析，v2.2.22 修正，spec: 2026-11-01-freeform-standard-mean-name-data）+ `readDurationMs`（mvhd 时长，v2.2.18 起；Media3 对 moov-only 字节解析不出时长，实测 dur=null；**v2.2.22 修正偏移**：旧实现 base 多跳 8 字节（误读 rate/volume 恒 256000ms、v1 文件恒 0ms），改为直接以 mvhd 内容起始读 version/flags，v0/v1 分支正确取 timescale/duration，详见 docs/PROBLEM-REPORT-readDurationMs.md）+ `Mp4ChapterReader`（章节）+ `readCover`（封面）。mp3/flac/ogg 仍走 Media3（整读头部，无此问题）；WebDAV 网盘无标签解析，不涉及；播放侧为 Media3 流式，无此问题。
+- 解析（v2.2.19 修订）：m4a/mp4/alac/m4b **全部自研解析、不再调用 Media3 `Mp4Extractor`**——分步诊断铁证（v2.2.18 `probeByPath`）：第2063集 moov 读取全完成（152049B 就绪）、卡在 `extractor.extract`，Media3 对 moov-only 字节在 Android 设备上死循环（JVM 探针 522ms、设备上 >10s 超时），而自研解析器对同字节毫秒级完成。解析链：`Mp4IlstReader`（标签，遍历 ilst 全原子较 Media3 更全，实测 Media3 独有条目=[]；`----` 自由格式按标准 mean/name/data 三子原子解析，v2.2.22 修正，spec: 2026-11-01-freeform-standard-mean-name-data）+ `readDurationMs`（mvhd 时长，v2.2.18 起；Media3 对 moov-only 字节解析不出时长，实测 dur=null；**v2.2.22 修正偏移**：旧实现 base 多跳 8 字节（误读 rate/volume 恒 256000ms、v1 文件恒 0ms），改为直接以 mvhd 内容起始读 version/flags，v0/v1 分支正确取 timescale/duration，详见 docs/PROBLEM-REPORT-readDurationMs.md）+ `Mp4ChapterReader`（章节；chpl 条目时间戳**固定 100ns 单位**，与 mvhd timescale 无关——v2.2.24 修正，旧实现按 movie timescale 换算错 10000 倍，实测 ffmpeg/mutagen 双工具交叉验证，详见 docs/PROBLEM-REPORT-chpl-timestamp-unit.md；iTunes 章节轨走 stts 累计 + mdhd timescale）+ `readCover`（封面）。mp3/flac/ogg 仍走 Media3（整读头部，无此问题）；WebDAV 网盘无标签解析，不涉及；播放侧为 Media3 流式，无此问题。
 - v2.2.17 健壮性：单文件标签解析放入独立线程池 + 10s 超时（`tagExecutor` + `Future.get` + `cancel(true)`），任何单文件（SAF 读取卡死/解析死循环）超时即放弃（文件名兜底 + 记 error）继续下一个，scan 不被单文件拖死；`probeByPath` 实时分步进度（打开 SAF/读头部/定位 moov/读 moov/开始解析，ConcurrentHashMap 跨线程可见），超时中断后 error 弹窗仍能显示卡在哪一步。

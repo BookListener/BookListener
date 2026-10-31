@@ -1,0 +1,9 @@
+PERFORMER "某某乐队"
+TITLE "某某专辑"
+FILE "整轨.flac" WAVE
+  TRACK 01 AUDIO
+    TITLE "第一首"
+    INDEX 01 00:00:00
+  TRACK 02 AUDIO
+    TITLE "第二首"
+    INDEX 01 04:32:15

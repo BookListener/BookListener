@@ -10,6 +10,7 @@ import com.booklistener.core.SourceFile
 import com.booklistener.core.Source
 import com.booklistener.core.SourceType
 import com.booklistener.core.ResolvedTags
+import com.booklistener.core.CueTextDecoder
 import com.booklistener.db.AppDao
 import com.booklistener.db.AppDatabase
 import com.booklistener.db.SavedEntryEntity
@@ -28,8 +29,10 @@ import org.robolectric.annotation.Config
 /**
  * CUE 全流程场景测试（业务入口：ScanCoordinator.scan）。
  *
- * 覆盖：CUE+整轨吸收、中文编码、混合目录、FILE不匹配退化、多CUE、无TITLE兜底。
+ * 覆盖：CUE+整轨吸收、中文编码（真实 GBK 文件）、混合目录、FILE不匹配退化、多CUE、无TITLE兜底。
  * 断言数据库产物（entry_index 虚拟轨 / works 聚合 / cue_sheets），不直接调 CueParser。
+ * cue 文本源：真实 cue 文件（tools/probe-gen/gen_cue.py 生成，standard.cue=UTF-8 / gbk.cue=GBK 编码），
+ * 经 CueTextDecoder 真实解码链路（BOM → 严格 UTF-8 → GB18030）。
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -84,23 +87,17 @@ class ScanCueFlowTest {
         }
     }
 
-    private val standardCue = """
-        PERFORMER "某某乐队"
-        TITLE "某某专辑"
-        FILE "整轨.flac" WAVE
-          TRACK 01 AUDIO
-            TITLE "第一首"
-            INDEX 01 00:00:00
-          TRACK 02 AUDIO
-            TITLE "第二首"
-            INDEX 01 04:32:15
-    """.trimIndent()
+    /** 从真实 cue 文件读取并走真实解码链路（CueTextDecoder：BOM → 严格 UTF-8 → GB18030） */
+    private fun cueFrom(file: String): String =
+        CueTextDecoder.decode(
+            javaClass.classLoader!!.getResourceAsStream("tagprobe/$file")!!.use { it.readBytes() }
+        )
 
     // ---- 场景1：CUE+整轨标准吸收 ----
 
     @Test
     fun `CUE加整轨 扫描后整轨被吸收 虚拟轨入库`() {
-        scan(listOf(file("整轨.flac"), file("整轨.cue")), cueTextReader = { standardCue })
+        scan(listOf(file("整轨.flac"), file("整轨.cue")), cueTextReader = { cueFrom("standard.cue") })
         val rows = runBlocking { dao.getEntryIndex(entryId) }
         // 2 虚拟轨 + 1 CUE 文件本身（内容文件列表忠实显示）
         val virtual = rows.filter { it.uri.contains("#track_") }
@@ -120,16 +117,8 @@ class ScanCueFlowTest {
 
     @Test
     fun `CUE中文GBK 扫描后中文不乱码`() {
-        // 用 UTF-8 文本模拟（CueTextDecoder 会探测编码）
-        val gbkCue = """
-            PERFORMER "周杰伦"
-            TITLE "范特西"
-            FILE "范特西.flac" WAVE
-              TRACK 01 AUDIO
-                TITLE "爱在西元前"
-                INDEX 01 00:00:00
-        """.trimIndent()
-        scan(listOf(file("范特西.flac"), file("范特西.cue")), cueTextReader = { gbkCue })
+        // 真实 GBK 文件（gen_cue.py 生成，GBK 编码）→ CueTextDecoder 严格 UTF-8 拒绝后 GB18030 解码
+        scan(listOf(file("范特西.flac"), file("范特西.cue")), cueTextReader = { cueFrom("gbk.cue") })
         val rows = runBlocking { dao.getEntryIndex(entryId) }
         val virtual = rows.filter { it.uri.contains("#track_") }
         assertEquals(1, virtual.size)
@@ -144,7 +133,7 @@ class ScanCueFlowTest {
     fun `CUE整轨加独立音频 扫描后产生两个专辑`() {
         scan(
             listOf(file("整轨.flac"), file("整轨.cue"), file("独立歌.flac")),
-            cueTextReader = { standardCue },
+            cueTextReader = { cueFrom("standard.cue") },
             tagReader = {
                 if (it.name == "独立歌.flac")
                     ResolvedTags.basic("独立歌", "独立歌手", "独立专辑", 1, 1, 200_000L)
@@ -170,8 +159,7 @@ class ScanCueFlowTest {
     @Test
     fun `CUE引用不存在的文件且无同名探测 整轨保持普通条目`() {
         // CUE 基名（other）与整轨基名（整轨）不同，FILE 声明也不匹配 → 退化
-        val mismatchedCue = standardCue.replace("整轨.flac", "不存在.flac")
-        scan(listOf(file("整轨.flac"), file("other.cue")), cueTextReader = { mismatchedCue })
+        scan(listOf(file("整轨.flac"), file("other.cue")), cueTextReader = { cueFrom("standard.cue").replace("整轨.flac", "不存在.flac") })
         val rows = runBlocking { dao.getEntryIndex(entryId) }
         val whole = rows.find { it.uri == "content://doc/整轨.flac" }
         assertNotNull("整轨应保持普通条目入库", whole)
@@ -184,8 +172,8 @@ class ScanCueFlowTest {
 
     @Test
     fun `两个CUE两个整轨 各自吸收互不干扰`() {
-        val cue1 = standardCue
-        val cue2 = standardCue.replace("某某专辑", "另一专辑").replace("整轨.flac", "整轨2.flac")
+        val cue1 = cueFrom("standard.cue")
+        val cue2 = cueFrom("standard.cue").replace("某某专辑", "另一专辑").replace("整轨.flac", "整轨2.flac")
         scan(
             listOf(file("整轨.flac"), file("整轨.cue"), file("整轨2.flac"), file("整轨2.cue")),
             cueTextReader = { f ->
@@ -209,13 +197,8 @@ class ScanCueFlowTest {
 
     @Test
     fun `CUE无TITLE 虚拟轨走文件夹名兜底`() {
-        val noTitleCue = """
-            PERFORMER "某某乐队"
-            FILE "整轨.flac" WAVE
-              TRACK 01 AUDIO
-                TITLE "第一首"
-                INDEX 01 00:00:00
-        """.trimIndent()
+        // 无专辑 TITLE（从真实 standard.cue 派生，去掉 TITLE 行）
+        val noTitleCue = cueFrom("standard.cue").replace("TITLE \"某某专辑\"\n", "")
         scan(listOf(file("整轨.flac"), file("整轨.cue")), cueTextReader = { noTitleCue })
         val albums = runBlocking { albumStore.notPlayed() + albumStore.recentPlayed() }
         assertEquals(1, albums.size)
@@ -241,7 +224,7 @@ class ScanCueFlowTest {
 
     @Test
     fun `CUE重扫相同内容 虚拟轨uri和workId稳定 进度不丢`() {
-        scan(listOf(file("整轨.flac"), file("整轨.cue")), cueTextReader = { standardCue })
+        scan(listOf(file("整轨.flac"), file("整轨.cue")), cueTextReader = { cueFrom("standard.cue") })
         val rows1 = runBlocking { dao.getEntryIndex(entryId) }
         val virtual1 = rows1.filter { it.uri.contains("#track_") }
         assertEquals(2, virtual1.size)
@@ -256,7 +239,7 @@ class ScanCueFlowTest {
         }
 
         // 重扫
-        scan(listOf(file("整轨.flac"), file("整轨.cue")), cueTextReader = { standardCue })
+        scan(listOf(file("整轨.flac"), file("整轨.cue")), cueTextReader = { cueFrom("standard.cue") })
         val rows2 = runBlocking { dao.getEntryIndex(entryId) }
         val virtual2 = rows2.filter { it.uri.contains("#track_") }
         assertEquals(2, virtual2.size)

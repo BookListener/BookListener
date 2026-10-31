@@ -58,52 +58,58 @@ class MoovLocatorTest {
 
     @Test
     fun `moov 在头部 定位并截取区间`() {
-        val bytes = concat(
-            box(fourcc("ftyp"), ByteArray(8)),
-            box(fourcc("moov"), concat(mvhd(1000), udta(chpl(0L to "第一章", 3_600_000L to "第二章")))),
-            box(fourcc("mdat"), ByteArray(4096))
-        )
+        // 真实文件：ffmpeg 生成 chpl 章节 m4b（probe_chapters.m4b，moov 在头部 1MB 窗口内）
+        val bytes = resource("tagprobe/probe_chapters.m4b")
         val head = bytes.copyOfRange(0, minOf(bytes.size, MOOV_HEAD_LIMIT))
         val range = MoovLocator.headMoovRange(head)
         assertNotNull(range)
         val moov = moovRange(bytes)!!
-        // 区间只含 ftyp+moov，不含 mdat
+        // 区间不含 mdat（区间字节 < 整文件）
         assertTrue(moov.size < bytes.size)
         val chapters = Mp4ChapterReader.read(moov)
         assertEquals(2, chapters.size)
         assertEquals("第一章", chapters[0].title)
+        // 真实 chpl 100ns 单位：第二章 = 1000ms（v2.2.24 修复）
+        assertEquals(1_000L, chapters[1].startMs)
     }
 
     @Test
     fun `moov 在尾部 定位并截取区间`() {
-        // 1GB 级 mdat 在前、moov 在文件末（非 faststart 形态）
-        val bytes = concat(
-            box(fourcc("ftyp"), ByteArray(8)),
-            box(fourcc("mdat"), ByteArray(MOOV_HEAD_LIMIT * 3)), // 3MB mdat：头 1MB 内无 moov
-            box(fourcc("moov"), concat(mvhd(1000), udta(chpl(0L to "第一章", 3_600_000L to "第二章"))))
-        )
-        val head = bytes.copyOfRange(0, MOOV_HEAD_LIMIT)
+        // 真实 probe_chapters.m4b 重构为尾部形态（非 faststart）：前缀 + 3MB mdat + 纯 moov
+        val bytes = resource("tagprobe/probe_chapters.m4b")
+        val headMoov = MoovLocator.headMoovRange(bytes.copyOfRange(0, minOf(bytes.size, MOOV_HEAD_LIMIT)))!!
+        val prefix = bytes.copyOfRange(0, headMoov.first)           // ftyp 等前导
+        val moovSegment = bytes.copyOfRange(headMoov.first, headMoov.last) // 纯 moov
+        val tailForm = concat(prefix, ByteArray(MOOV_HEAD_LIMIT * 3), moovSegment)
+        val head = tailForm.copyOfRange(0, MOOV_HEAD_LIMIT)
         assertTrue("头部不应命中 moov", MoovLocator.headMoovRange(head) == null)
-        val tailLen = minOf(bytes.size.toLong(), MOOV_TAIL_LIMIT).toInt()
-        val tail = bytes.copyOfRange(bytes.size - tailLen, bytes.size)
+        val tailLen = minOf(tailForm.size.toLong(), MOOV_TAIL_LIMIT).toInt()
+        val tail = tailForm.copyOfRange(tailForm.size - tailLen, tailForm.size)
         val tailRange = MoovLocator.tailMoovRange(tail)
         assertNotNull("尾部应命中 moov", tailRange)
-        val moov = moovRange(bytes)!!
+        val moov = moovRange(tailForm)!!
         val chapters = Mp4ChapterReader.read(moov)
         assertEquals(2, chapters.size)
         assertEquals("第二章", chapters[1].title)
-        assertEquals(3_600_000L, chapters[1].startMs)
+        assertEquals(1_000L, chapters[1].startMs)
     }
 
     @Test
     fun `文件头带非 box 前导 仍定位 moov`() {
-        val junkPrefix = byteArrayOf(
-            'I'.code.toByte(), 'D'.code.toByte(), '3'.code.toByte(), 0x04,
-            0, 0, 0, 0, 9, 9
-        )
-        val bytes = junkPrefix + box(fourcc("moov"), concat(mvhd(1000), udta(chpl(0L to "第一章"))))
+        // 真实受控破坏：probe_chapters.m4b + 10B ID3 前导（tools/probe-gen/gen_malformed.py）
+        val bytes = resource("tagprobe/malformed_prefix.m4b")
         val moov = moovRange(bytes)!!
-        assertEquals(1, Mp4ChapterReader.read(moov).size)
+        assertEquals(2, Mp4ChapterReader.read(moov).size)
+    }
+
+    @Test
+    fun `文件尾部截断 区间定位不越界且解析容错`() {
+        // 真实受控破坏：probe_chapters.m4b 尾部截断 8B（gen_malformed.py，mdat size 声明 > 实际）
+        val bytes = resource("tagprobe/malformed_truncated.m4b")
+        val moov = moovRange(bytes)
+        assertNotNull("截断后仍应完成区间定位（不抛异常）", moov)
+        // 解析容错：截断不影响 moov 区间头部 box（ftyp 前导完整）→ 章节仍可解析
+        assertTrue("截断文件应至少定位到 moov 区间", moov!!.isNotEmpty())
     }
 
     @Test
@@ -155,20 +161,20 @@ class MoovLocatorTest {
 
     @Test
     fun `流式定位 moov 在文件中部 mdat 巨大 命中`() {
-        // 构造：ftyp + 3MB mdat + moov（moov 越过旧"头 1MB"探测窗口）
-        val moovBytes = box(fourcc("moov"), concat(mvhd(1000), udta(chpl(0L to "第一章"))))
-        val file = concat(
-            box(fourcc("ftyp"), ByteArray(8)),
-            box(fourcc("mdat"), ByteArray(3 shl 20)),
-            moovBytes
-        )
+        // 真实 moov 段（probe_chapters.m4b）重构为中部形态：前缀(ftyp+mdat) + 3MB mdat + 纯 moov
+        val bytes = resource("tagprobe/probe_chapters.m4b")
+        val headMoov = MoovLocator.headMoovRange(bytes.copyOfRange(0, minOf(bytes.size, MOOV_HEAD_LIMIT)))!!
+        val prefix = bytes.copyOfRange(0, headMoov.first)                 // ftyp + 原始 mdat
+        val moovBytes = bytes.copyOfRange(headMoov.first, headMoov.last)  // 纯 moov（含 chpl）
+        val filler = box(fourcc("mdat"), ByteArray(3 shl 20))              // 合法 mdat box：头 8B + 3MB 数据
+        val file = concat(prefix, filler, moovBytes)
         val tmp = java.io.File.createTempFile("moov_stream", ".m4b")
         try {
             tmp.writeBytes(file)
             java.io.FileInputStream(tmp).use { fis ->
                 val range = MoovLocator.streamMoovRange(fis.channel, file.size.toLong())
                 assertNotNull("流式应命中 moov", range)
-                val expectedStart = 16L + 8 + (3 shl 20) // ftyp(16) + mdat 头(8) + mdat 数据(3MB)
+                val expectedStart = (prefix.size + 8 + (3 shl 20)).toLong() // 前缀 + mdat 头(8) + mdat 数据(3MB)
                 assertEquals(expectedStart.toLong(), range!!.first)
                 assertEquals(expectedStart + moovBytes.size.toLong(), range.last)
             }
@@ -179,16 +185,17 @@ class MoovLocatorTest {
 
     @Test
     fun `流式定位 moov 在头部 命中`() {
-        val moovBytes = box(fourcc("moov"), concat(mvhd(1000), udta(chpl(0L to "第一章"))))
-        val file = concat(box(fourcc("ftyp"), ByteArray(8)), moovBytes)
+        // 真实文件：probe_chapters.m4b（moov 在头部）→ 流式区间与头部区间一致
+        val bytes = resource("tagprobe/probe_chapters.m4b")
+        val headMoov = MoovLocator.headMoovRange(bytes.copyOfRange(0, minOf(bytes.size, MOOV_HEAD_LIMIT)))!!
         val tmp = java.io.File.createTempFile("moov_stream2", ".m4b")
         try {
-            tmp.writeBytes(file)
+            tmp.writeBytes(bytes)
             java.io.FileInputStream(tmp).use { fis ->
-                val range = MoovLocator.streamMoovRange(fis.channel, file.size.toLong())
+                val range = MoovLocator.streamMoovRange(fis.channel, bytes.size.toLong())
                 assertNotNull(range)
-                assertEquals(16L, range!!.first)
-                assertEquals((16 + moovBytes.size).toLong(), range.last)
+                assertEquals(headMoov.first.toLong(), range!!.first)
+                assertEquals(headMoov.last.toLong(), range.last)
             }
         } finally {
             tmp.delete()

@@ -12,7 +12,9 @@ import org.robolectric.annotation.Config
 
 /**
  * Media3 直驱元数据读取器测试（spec: tag-fields-full）。
- * 资源：tagprobe/probe_txxx.mp3（TXXX 规范 \0 帧 + ffmpeg 冒号风格帧）、probe_custom2.m4a。
+ * 资源（全部真实文件，生成器 tools/probe-gen/）：
+ * tagprobe/probe_txxx.mp3（TXXX 规范 \0 帧 + ffmpeg 冒号风格帧）、probe_id3v23.mp3 / probe_id3v24.mp3
+ * （mutagen ID3v2.3 / v2.4 真实写入）、probe_custom2.m4a。
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -56,6 +58,32 @@ class MetadataExtractorTest {
         // 时长来自 SeekMap（moov mvhd）
         assertNotNull("m4a 时长缺失", result.durationMs)
         assertTrue("m4a 时长异常", (result.durationMs ?: 0L) > 0L)
+    }
+
+    @Test
+    fun `mp3 ID3v2_3 版本 TXXX 系列字段与标准帧`() {
+        // 真实 ID3v2.3 文件（tools/probe-gen/gen_id3.py 生成）
+        val result = MetadataExtractor().extract(resource("tagprobe/probe_id3v23.mp3"), "mp3")
+        val entries = result.entries
+        assertEntry(entries, "SERIES", "哈利·波特系列")
+        assertEntry(entries, "TIT2", "大难不死的男孩")
+        assertEntry(entries, "TPE2", "J.K. Rowling")
+        assertEquals("哈利·波特系列", TagFields.series(entries))
+        assertEquals("1", TagFields.seriesNumber(entries))
+    }
+
+    @Test
+    fun `mp3 ID3v2_4 版本 TXXX 系列字段与标准帧`() {
+        // 真实 ID3v2.4 文件（gen_id3.py 生成，现代标签工具默认版本）
+        val result = MetadataExtractor().extract(resource("tagprobe/probe_id3v24.mp3"), "mp3")
+        val entries = result.entries
+        assertEntry(entries, "SERIES", "哈利·波特系列")
+        assertEntry(entries, "TIT2", "大难不死的男孩")
+        assertEntry(entries, "TRCK", "1/17")
+        assertEntry(entries, "TPOS", "1/7")
+        assertEquals("哈利·波特系列", TagFields.series(entries))
+        assertEquals("1", TagFields.seriesNumber(entries))
+        assertEquals("Audiobook", TagFields.mediaType(entries))
     }
 
     @Test

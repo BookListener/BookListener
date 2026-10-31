@@ -331,6 +331,19 @@ class TagFieldsFlowTest {
         assertEquals(60_000L, row.durationMs)
     }
 
+    // ---- 场景13：m4a v0 mvhd 时长解析（真实 ffmpeg 文件，mvhd v0 分支）----
+
+    @Test
+    fun `m4a v0 mvhd 时长解析 真实文件`() {
+        // probe_base.m4a：ffmpeg 真实生成（Lavf58，mvhd v0 timescale=1000 dur=31000）
+        scan(listOf(sourceFile("probe_base.m4a")))
+
+        val row = runBlocking { dao.getEntryIndex(entryId) }.single()
+        assertEquals(31_000L, row.durationMs)
+        // 标准文本原子同链路解析
+        assertEquals("大难不死的男孩", row.displayName)
+    }
+
     private fun resource(name: String): ByteArray =
         javaClass.classLoader!!.getResourceAsStream(name)!!.use { it.readBytes() }
 }
