@@ -9,13 +9,18 @@ import java.nio.ByteBuffer
  * m4b 章节解析器测试（spec: m4b-audiobook-chapters）。
  * 驱动形态（真实文件优先，生成器 tools/probe-gen/gen_chapters.py）：
  *  - probe_chapters.m4b：ffmpeg 真实章节（mvhd v0 timescale=1000，第一章 0ms / 第二章 1000ms）。
- *    字节验证：ffmpeg 同时产出「章节轨（tref/chap 引用 + stts 时间点）与 chpl 并存」——
- *    时间点来自章节轨 stts（iTunes 路径），章节名在 chpl（走 v2.2.8 chpl 补标题）。
+ *    字节验证（v2.2.25）：ffmpeg 真实产出**双份章节数据**——主轨 tref/chap 引用章节轨
+ *    （trak#2）+ chpl 并存；章节轨 stbl 有真实样本（stsz sample_size=23/count=2、stco
+ *    chunk_offset=1790），样本内容 = 16-bit 长度前缀 9 + UTF-8「第一章」/「第二章」
+ *    （Apple TN2174 标准形态）。ffprobe 的 chapter title 来自该 text sample（改样本→title
+ *    跟随变，改 chpl→title 不变，对照实验已验证）。
  *  - probe_plain.m4a：ffmpeg 真实无章节文件
  * 保留构造（真实工具无法产出，已注释标注）：
- *  - 完整 iTunes 章节轨的「章节轨 ilst ©nam 逐样本章节名」维度：ffmpeg 章节轨不写 ilst
- *    （章节名全在 chpl）、mutagen 1.48.1 章节只读（无写入路径）、环境无 mp4box/GPAC；
- *    带 ilst 名的完整形态场景保留字节级构造验证（时间维度已被真实文件覆盖）。
+ *  - 章节轨 ilst ©nam 逐样本章节名（text sample 之外的兜底路径）：真实生态（ffmpeg/iTunes/
+ *    Apple 工具）无此结构（章节名在 text sample），mutagen 1.48.1 章节只读（无写入路径）、
+ *    环境无 mp4box/GPAC——该兜底分支保留字节级构造验证。
+ *  - chpl-only（无章节轨）：ffmpeg `-map_chapters` 总是双写（章节轨 + chpl），真实文件无
+ *    纯 chpl 形态；纯 chpl 回退用构造覆盖。
  *  - 无 mvhd / 畸形短字节：真实文件必有 mvhd、工具不产出损坏文件（畸形由 gen_malformed.py 受控破坏）。
  */
 class Mp4ChapterReaderTest {
@@ -113,7 +118,165 @@ class Mp4ChapterReaderTest {
         assertEquals(10_000L, chapters[1].startMs)
     }
 
-    // ---- iTunes 章节表 ----
+    // ---- v2.2.25：章节名来源 = 章节轨 text sample（TN2174）优先 ----
+
+    @Test
+    fun `真实文件 章节轨 text sample 读取章节名`() {
+        // probe_chapters.m4b（ffmpeg Lavf58.76.100）：主轨 tref/chap → 章节轨 track 2；
+        // 章节轨 stbl = stsd(text) + stts(2 样本) + stsc + stsz(sample_size=23,count=2) + stco(1790)，
+        // 样本 = 00 09 + UTF-8「第一章」/「第二章」（TN2174 标准形态）
+        val chapters = Mp4ChapterReader.read(resource("tagprobe/probe_chapters.m4b"))
+        assertEquals(2, chapters.size)
+        assertEquals(0L, chapters[0].startMs)
+        assertEquals("第一章", chapters[0].title)
+        assertEquals(1_000L, chapters[1].startMs)
+        assertEquals("第二章", chapters[1].title)
+    }
+
+    @Test
+    fun `真实文件 text sample 优先于 chpl（篡改 chpl 标题不影响结果）`() {
+        // 决定性对照：把真实文件内第一处「第一章」（= chpl 标题，文件顺序上位于 mdat 样本之前）
+        // 替换为等长 ASCII 标记；若实现读 chpl 会得到该标记，读 text sample 仍得「第一章」。
+        val raw = resource("tagprobe/probe_chapters.m4b")
+        val needle = "第一章".toByteArray(Charsets.UTF_8)
+        val marker = "CH1_CHPL!".toByteArray(Charsets.US_ASCII) // 9B，与 needle 等长
+        val firstHit = indexOf(raw, needle)
+        assertTrue("探针应含 chpl 标题字节", firstHit >= 0)
+        val tampered = raw.copyOf()
+        marker.copyInto(tampered, firstHit) // 等长替换，box 结构/长度不变
+        val chapters = Mp4ChapterReader.read(tampered)
+        assertEquals(2, chapters.size)
+        assertEquals("第一章", chapters[0].title) // 来自 text sample，非被篡改的 chpl
+        assertEquals(1_000L, chapters[1].startMs)
+    }
+
+    private fun indexOf(hay: ByteArray, needle: ByteArray): Int {
+        if (needle.isEmpty()) return 0
+        outer@ for (i in 0..hay.size - needle.size) {
+            for (j in needle.indices) if (hay[i + j] != needle[j]) continue@outer
+            return i
+        }
+        return -1
+    }
+
+    @Test
+    fun `text sample 多 chunk 变长样本按 stsc 映射与 stts 时间点解析`() {
+        // 构造（真实文件驱动不了多 chunk/变长：ffmpeg 探针两章同长且单 chunk）：
+        // stsz sample_size=0 + 逐样本大小数组；stsc (chunk1→1 样本, chunk2→2 样本)；
+        // 3 章名长度不同（覆盖变长偏移累加）；同时挂 ilst 名验证 text sample 优先。
+        val samples = listOf(textSample("一章"), textSample("第二章名"), textSample("第三个章节名"),
+            textSample("尾随字节", trailing = ByteArray(4) { 0x7F.toByte() })
+        )
+        // 用 4 个样本、chunk1=[0] chunk2=[1,2,3]；chapterTrakWithSamples 只取前 3 个名
+        val chunkGroups = listOf(listOf(0), listOf(1, 2, 3))
+        val chapterTrak: (IntArray) -> ByteArray = { offsets ->
+            chapterTrakWithSamples(
+                chapTrackId = 2,
+                sttsEntries = arrayOf(1 to 1_000, 3 to 1_000),
+                samples = samples,
+                chunkGroups = chunkGroups,
+                chunkOffsets = offsets.toList(),
+                names = listOf("ILST1", "ILST2", "ILST3", "ILST4")
+            )
+        }
+        val bytes = mp4WithSamples(
+            buildMoov = { offsets ->
+                val mainTrak = box(fourcc("trak"), concat(tkhd(1), chapRef(2)))
+                box(fourcc("moov"), concat(mvhd(1000), mainTrak, chapterTrak(offsets)))
+            },
+            samples = samples,
+            chunkGroups = chunkGroups
+        )
+        val chapters = Mp4ChapterReader.read(bytes)
+        assertEquals(4, chapters.size)
+        assertEquals(0L, chapters[0].startMs)
+        assertEquals("一章", chapters[0].title) // text sample（非 ILST1）
+        assertEquals(1_000L, chapters[1].startMs)
+        assertEquals("第二章名", chapters[1].title)
+        assertEquals(2_000L, chapters[2].startMs)
+        assertEquals("第三个章节名", chapters[2].title)
+        assertEquals(3_000L, chapters[3].startMs)
+        assertEquals("尾随字节", chapters[3].title) // 16-bit 长度外的尾部字节被忽略
+    }
+
+
+
+    /** stsz：固定 sample_size（0 表示变长 + 逐样本大小数组） */
+    private fun stszFmt(sampleSize: Int, count: Int, sizes: IntArray = IntArray(0)): ByteArray {
+        val head = concat(u8(0), u8(0), u8(0), u8(0), u32(sampleSize), u32(count))
+        val body = if (sampleSize == 0) concat(head, *sizes.map { u32(it) }.toTypedArray()) else head
+        return box(fourcc("stsz"), body)
+    }
+
+    /** stsc：entries = [(first_chunk, samples_per_chunk, desc_idx)] */
+    private fun stsc(vararg entries: Triple<Int, Int, Int>): ByteArray {
+        val head = concat(u8(0), u8(0), u8(0), u8(0), u32(entries.size))
+        var body = head
+        for ((first, per, desc) in entries) body = concat(body, u32(first), u32(per), u32(desc))
+        return box(fourcc("stsc"), body)
+    }
+
+    /** stco：chunk 文件偏移数组 */
+    private fun stco(offsets: List<Int>): ByteArray {
+        val head = concat(u8(0), u8(0), u8(0), u8(0), u32(offsets.size))
+        var body = head
+        for (o in offsets) body = concat(body, u32(o))
+        return box(fourcc("stco"), body)
+    }
+
+    /** TN2174 章节样本文本：16-bit 无符号长度前缀 + UTF-8（多余尾部数据可忽略） */
+    private fun textSample(s: String, trailing: ByteArray = ByteArray(0)): ByteArray {
+        val b = s.toByteArray(Charsets.UTF_8)
+        return concat(u8(b.size shr 8), u8(b.size and 0xFF), b, trailing)
+    }
+
+    /** 章节轨（带真实 text sample 数据 + 可选 ilst 兜底原子） */
+    private fun chapterTrakWithSamples(
+        chapTrackId: Int,
+        sttsEntries: Array<Pair<Int, Int>>,
+        samples: List<ByteArray>,
+        chunkGroups: List<List<Int>>, // 每 chunk 的样本下标
+        chunkOffsets: List<Int>,
+        names: List<String> = emptyList()
+    ): ByteArray {
+        val sizes = IntArray(samples.size) { samples[it].size }
+        val stscEntries = chunkGroups.mapIndexed { i, g -> Triple(i + 1, g.size, 1) }.toTypedArray()
+        val stblBody = concat(
+            stts(*sttsEntries),
+            stszFmt(0, samples.size, sizes),
+            stsc(*stscEntries),
+            stco(chunkOffsets)
+        )
+        val nameAtoms = names.map { textAtom("©nam", it) }
+        val trailingIlst = if (nameAtoms.isEmpty()) ByteArray(0) else udta(ilst(concat(*nameAtoms.toTypedArray())))
+        return box(
+            fourcc("trak"),
+            concat(
+                tkhd(chapTrackId),
+                mdia(concat(mdhd(1000), minf(stbl(stblBody)))),
+                trailingIlst
+            )
+        )
+    }
+
+    /** 构造完整文件：moov（stco 偏移依赖 moov 自身长度 → 两遍构造）+ mdat（样本数据） */
+    private fun mp4WithSamples(
+        buildMoov: (IntArray) -> ByteArray,
+        samples: List<ByteArray>,
+        chunkGroups: List<List<Int>>
+    ): ByteArray {
+        val sizes = IntArray(samples.size) { samples[it].size }
+        val placeholder = buildMoov(IntArray(chunkGroups.size) { 0 })
+        val mdatPayloadStart = placeholder.size + 8 // mdat 8B 头
+        val offsets = IntArray(chunkGroups.size)
+        var pos = mdatPayloadStart
+        for ((ci, g) in chunkGroups.withIndex()) {
+            offsets[ci] = pos
+            for (si in g) pos += sizes[si]
+        }
+        val moov = buildMoov(offsets)
+        return concat(moov, box(fourcc("mdat"), concat(*samples.toTypedArray())))
+    }
 
     private fun itunesBook(
         chapTrackId: Int,
@@ -135,9 +298,9 @@ class Mp4ChapterReaderTest {
     }
 
     @Test
-    fun `iTunes 章节表优先解析 stts 时间戳与 ilst 名`() {
-        // 保留构造：iTunes 章节轨（tref/chap + stts + ilst 名）真实生态仅 Apple 工具产出，
-        // mutagen 1.48.1 章节只读、ffmpeg 仅 chpl、环境无 mp4box —— 见类注释。
+    fun `text sample 缺失时回退章节轨 ilst 名（非标兜底形态）`() {
+        // 保留构造：真实生态（ffmpeg/iTunes/Apple）章节名在 text sample，无 ilst 形态；
+        // 该分支仅为存量非标文件兜底——章节轨无 stbl 样本表（无 stsz/stco/stsc）→ 走 ilst。
         // stts delta = 样本时长；章节开始 = 累计时长（样本0 开始 0，样本1 开始 3600000）
         val bytes = itunesBook(
             chapTrackId = 2,
@@ -153,11 +316,12 @@ class Mp4ChapterReaderTest {
     }
 
     @Test
-    fun `iTunes 优先于 chpl（两者并存取 iTunes）`() {
-        // 保留构造：iTunes 章节轨无法真实生成（见类注释），仅 chpl 结构可用真实文件覆盖
+    fun `ilst 兜底名优先于 chpl`() {
+        // 保留构造：章节轨无 text sample（真实生态必有样本名）→ 走 ilst 兜底；
+        // 同时并存 chpl，验证 ilst 兜底名胜出（chpl 仅在章节轨名全空时补标题）。
         val itunes = itunesBook(2, arrayOf(1 to 1_000, 1 to 1_000), names = listOf("IT1", "IT2"))
         val chplBytes = udta(chpl(0L to "CH1", 500L to "CH2"))
-        // 手工拼：iTunes 完整 moov payload + 另挂 chpl（iTunes 分支应命中，chpl 被忽略）
+        // 手工拼：章节轨 moov payload + 另挂 chpl（章节轨名优先，chpl 被忽略）
         val itunesWithChpl = concat(
             box(
                 fourcc("moov"),
@@ -178,17 +342,20 @@ class Mp4ChapterReaderTest {
         javaClass.classLoader!!.getResourceAsStream(name)!!.use { it.readBytes() }
 
     @Test
-    fun `无 tref chap 时回退 chpl`() {
-        // 真实文件：probe_chapters.m4b（ffmpeg chpl，无 tref）→ 回退 chpl 解析
-        val chapters = Mp4ChapterReader.read(resource("tagprobe/probe_chapters.m4b"))
+    fun `无章节轨时回退 chpl`() {
+        // 保留构造：ffmpeg `-map_chapters` 总是双写（章节轨 text sample + chpl 并存），
+        // 真实文件无「纯 chpl」形态；纯 chpl 回退用构造覆盖（moov + mvhd + udta/chpl，无 trak）。
+        // 真实文件的双写形态见「真实文件 章节轨 text sample 读取章节名 / text sample 优先于 chpl」。
+        val bytes = concat(box(fourcc("moov"), concat(mvhd(1000), udta(chpl(0L to "第一章", 10_000_000L to "第二章")))))
+        val chapters = Mp4ChapterReader.read(bytes)
         assertEquals(2, chapters.size)
         assertEquals("第一章", chapters[0].title)
         assertEquals(1_000L, chapters[1].startMs)
     }
 
     @Test
-    fun `iTunes 章节名缺失时标题为空（调用方兜底）`() {
-        // 保留构造：iTunes 章节轨无法真实生成（见类注释）
+    fun `章节轨无任何名时标题为空（调用方兜底）`() {
+        // 保留构造：章节轨无 text sample 样本、无 ilst（真实生态必有 text sample 名）
         val bytes = itunesBook(2, arrayOf(1 to 1_000, 1 to 1_000))
         val chapters = Mp4ChapterReader.read(bytes)
         assertEquals(2, chapters.size)
@@ -231,9 +398,9 @@ class Mp4ChapterReaderTest {
     // ---- v2.2.8：iTunes 标题全空回退 chpl 补标题 ----
 
     @Test
-    fun `iTunes 时间点成功但标题全空 chpl 按序补标题`() {
-        // 保留构造：iTunes 章节轨无法真实生成（见类注释）；chpl 部分可用真实文件覆盖（场景「无 tref 回退」）
-        // iTunes 章节轨（tref/chap + stts 时间点，无 ilst 名）+ chpl（同数量，带标题）
+    fun `章节轨名全空时 chpl 按序补标题`() {
+        // 保留构造：章节轨无 text sample 样本、无 ilst（真实生态必有 text sample 名）
+        // 章节轨（tref/chap + stts 时间点，无样本名）+ chpl（同数量，带标题）
         val mainTrak = box(fourcc("trak"), concat(tkhd(1), chapRef(2)))
         val chapterTrak = box(
             fourcc("trak"),
@@ -262,8 +429,8 @@ class Mp4ChapterReaderTest {
     }
 
     @Test
-    fun `iTunes 标题全空且 chpl 数量不一致 保留 iTunes 时间点不强补`() {
-        // 保留构造：iTunes 章节轨无法真实生成（见类注释）
+    fun `章节轨名全空且 chpl 数量不一致 保留章节轨时间点不强补`() {
+        // 保留构造：章节轨无样本名（真实生态必有 text sample 名）
         val mainTrak = box(fourcc("trak"), concat(tkhd(1), chapRef(2)))
         val chapterTrak = box(
             fourcc("trak"),

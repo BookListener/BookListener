@@ -3,7 +3,8 @@
 校验 m4b：章节数、时长、媒体类型、封面尺寸、三段式标签。
 
 两个关键点：
-1. mutagen 的 MP4.chapters 最多只读到 255 章（读取上限，非文件缺陷），
+1. mutagen 的 MP4.chapters 最多只读到 255 章（它只解析 moov/udta/chpl，255 是 chpl
+   1 字节计数的上限；章节的标准载体是章节轨 text sample，无此限制），
    所以章节数绝不能拿 len(rec.chapters) 校验。
 2. 机器上不一定装了 ffprobe（imageio-ffmpeg 只带 ffmpeg），
    因此章节数优先用 ffprobe，缺失时用 `ffmpeg -f ffmetadata -` 兜底。

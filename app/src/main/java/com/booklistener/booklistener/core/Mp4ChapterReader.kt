@@ -4,12 +4,15 @@ package com.booklistener.core
 data class Chapter(val startMs: Long, val title: String)
 
 /**
- * m4b 章节解析器（spec: m4b-audiobook-chapters，v2.2.4）。
+ * m4b 章节解析器（spec: m4b-audiobook-chapters，v2.2.4；v2.2.25 章节名来源修正）。
  *
- * iTunes 章节表优先（moov 内主轨 tref/chap 引用 → 章节轨 stbl 样本时间戳 = 章节起点，
- * 章节名取章节轨 ilst 文本原子按样本序匹配；无 ilst 名 → 空标题走「第 N 章」兜底）；
- * chpl 原子兜底（moov/udta/chpl，时间轴按 mvhd movie timescale 换算毫秒）。
- * 两者都无 → 空列表（调用方退化普通音频）。
+ * iTunes 章节表优先（moov 内主轨 tref/chap 引用 → 章节轨 stbl 样本时间戳 = 章节起点）。
+ * 章节名来源（v2.2.25 修正）：**章节轨 text sample 优先**——Apple TN2174 章节标记轨标准形态，
+ * 每样本 = 16-bit 长度前缀 + UTF-8/UTF-16 文本（ffmpeg / iTunes / Apple 工具真实产出，
+ * probe_chapters.m4b 字节验证）；text sample 无样本 → 回退章节轨 ilst 文本原子（非标自研
+ * 假设形态，真实生态无此结构，仅存量构造探针覆盖）。
+ * 章节轨名全空 → chpl 补标题（v2.2.8）；chpl 原子兜底（moov/udta/chpl，时间戳固定 100ns 单位，
+ * 与 mvhd 无关，v2.2.24 修正）。两者都无 → 空列表（调用方退化普通音频）。
  *
  * 纯 box 结构遍历，解析失败返回空列表（不抛、不影响扫描）。
  */
@@ -29,6 +32,12 @@ object Mp4ChapterReader {
     private const val MINF = 0x6D696E66 // 'minf'
     private const val STBL = 0x7374626C // 'stbl'
     private const val STTS = 0x73747473 // 'stts'
+    private const val STSZ = 0x7374737A // 'stsz'
+    private const val STSC = 0x73747363 // 'stsc'
+    private const val STCO = 0x7374636F // 'stco'
+    private const val CO64 = 0x636F3634 // 'co64'
+    private const val MAX_SAMPLES = 100_000 // 章节轨样本数上限（防御畸形文件，章节量级百级）
+    private const val MAX_CHUNKS = 100_000 // chunk 数上限（防御畸形文件）
 
     /** iTunes 章节表优先，chpl 兜底；无章节 → 空列表 */
     fun read(bytes: ByteArray): List<Chapter> = runCatching {
@@ -72,8 +81,11 @@ object Mp4ChapterReader {
         val starts = readSttsSampleStarts(buf, chapterTrak) ?: return emptyList()
         if (starts.isEmpty()) return emptyList()
 
-        // 章节名：章节轨 ilst 文本原子（按出现顺序匹配样本；不足/缺失 → 空标题兜底）
-        val names = readTrackIlstTexts(buf, chapterTrak)
+        // 章节名（v2.2.25）：章节轨 text sample 优先（Apple TN2174 章节标记轨标准形态，
+        // ffmpeg / iTunes / Apple 工具真实产出，probe_chapters.m4b 字节验证）；
+        // 无样本名 → 回退 ilst 文本原子（非标自研假设形态，真实生态无此结构，仅存量构造探针）。
+        // 仍空 → 调用方走 chpl 补标题（v2.2.8）/「第 N 章」兜底。
+        val names = readTrackTextSamples(buf, chapterTrak).ifEmpty { readTrackIlstTexts(buf, chapterTrak) }
         return starts.mapIndexed { i, ts ->
             Chapter(startMs = ts * 1000 / timescale, title = names.getOrNull(i) ?: "")
         }
@@ -128,6 +140,116 @@ object Mp4ChapterReader {
             }
         }
         return out
+    }
+
+    /**
+     * 章节轨样本数据 → 章节名（Apple TN2174 Chapter Marker Sample 格式）。
+     *
+     * 每样本 = 16-bit 无符号长度前缀（字节数）+ Unicode 文本（UTF-8，或带 BOM 的 UTF-16；
+     * 样本实际长度大于前缀声明时，多余数据忽略——TN2174 原文）。
+     * 样本偏移由 stbl 三表计算：stsz（样本大小，固定值或逐样本数组）+ stco/co64（chunk 偏移）
+     * + stsc（chunk 内样本数映射）。章节轨样本是真实文件中承载章节名的唯一标准位置
+     * （ffmpeg `-map_chapters` 产出的就是该形态，字节验证：probe_chapters.m4b 样本 @mdat
+     * = 00 09 +「第一章」UTF-8）。
+     *
+     * 无 stbl 表 / 无样本 / 解析异常 → 空列表（调用方回退 ilst / chpl）。
+     */
+    private fun readTrackTextSamples(buf: Mp4BoxReader, trak: IntRange): List<String> {
+        val stbl = findBoxChain(buf, trak, MDIA, MINF, STBL) ?: return emptyList()
+        val stsz = findBoxChain(buf, stbl, STSZ) ?: return emptyList()
+        val stsc = findBoxChain(buf, stbl, STSC) ?: return emptyList()
+        val stco = findBoxChain(buf, stbl, STCO)
+        val co64 = if (stco == null) findBoxChain(buf, stbl, CO64) else null
+        val isCo64 = stco == null
+        val coRange = stco ?: co64 ?: return emptyList()
+
+        // stsz：version(1)+flags(3) sample_size(4) sample_count(4) [sizes(4 each, sample_size=0 时)]
+        val szPayload = stsz.first
+        if (szPayload + 12 > buf.size) return emptyList()
+        val fixedSize = buf.u32(szPayload + 4).toLong() and 0xFFFFFFFFL
+        val sampleCount = buf.u32(szPayload + 8)
+        if (sampleCount <= 0 || sampleCount > MAX_SAMPLES) return emptyList()
+        val sizes = LongArray(sampleCount) { i ->
+            if (fixedSize > 0) fixedSize
+            else {
+                val off = szPayload + 12 + i * 4
+                if (off + 4 <= buf.size) buf.u32(off).toLong() and 0xFFFFFFFFL else 0L
+            }
+        }
+
+        // stco/co64：version(1)+flags(3) entry_count(4) [offsets: stco 4B / co64 8B]
+        val coPayload = coRange.first
+        if (coPayload + 8 > buf.size) return emptyList()
+        val chunkCount = buf.u32(coPayload + 4)
+        if (chunkCount <= 0 || chunkCount > MAX_CHUNKS) return emptyList()
+        val chunkOffsets = LongArray(chunkCount) { i ->
+            if (!isCo64) {
+                val off = coPayload + 8 + i * 4
+                if (off + 4 <= buf.size) buf.u32(off).toLong() and 0xFFFFFFFFL else 0L
+            } else {
+                val off = coPayload + 8 + i * 8
+                if (off + 8 <= buf.size) buf.u64(off) else 0L
+            }
+        }
+
+        // stsc：version(1)+flags(3) entry_count(4) + entries{first_chunk(4) samples_per_chunk(4) desc_idx(4)}
+        val scPayload = stsc.first
+        if (scPayload + 8 > buf.size) return emptyList()
+        val scCount = buf.u32(scPayload + 4)
+        if (scCount <= 0 || scCount > MAX_CHUNKS) return emptyList()
+        val scEntries = ArrayList<Pair<Int, Int>>(scCount) // (first_chunk, samples_per_chunk)
+        for (i in 0 until scCount) {
+            val off = scPayload + 8 + i * 12
+            if (off + 8 > buf.size) break
+            scEntries += buf.u32(off) to buf.u32(off + 4)
+        }
+        if (scEntries.isEmpty()) return emptyList()
+
+        // 逐 chunk 分配样本 → 样本文件偏移 = chunk_offset + chunk 内累计样本大小
+        val sampleOffsets = ArrayList<Long>(sampleCount)
+        var sampleIdx = 0
+        for (chunk in 0 until chunkCount) {
+            if (sampleIdx >= sampleCount) break
+            val perChunk = samplesPerChunk(scEntries, chunk + 1)
+            if (perChunk <= 0) break
+            var off = chunkOffsets[chunk]
+            for (s in 0 until perChunk) {
+                if (sampleIdx >= sampleCount) break
+                sampleOffsets += off
+                off += sizes[sampleIdx]
+                sampleIdx++
+            }
+        }
+        if (sampleOffsets.isEmpty()) return emptyList()
+
+        // 读每样本的文本（16-bit 长度前缀 + Unicode）
+        return sampleOffsets.map { off ->
+            if (off < 0 || off + 2 > buf.size) "" else readTextSample(buf, off.toInt())
+        }
+    }
+
+    /** stsc 映射：chunkNo（1-based）→ 该 chunk 样本数 */
+    private fun samplesPerChunk(entries: List<Pair<Int, Int>>, chunkNo: Int): Int {
+        var per = 0
+        for ((first, count) in entries) {
+            if (chunkNo >= first) per = count else break
+        }
+        return per
+    }
+
+    /** TN2174 样本文本：16-bit 长度 + UTF-8 /（BOM 时）UTF-16；多余数据忽略 */
+    private fun readTextSample(buf: Mp4BoxReader, offset: Int): String {
+        if (offset + 2 > buf.size) return ""
+        val len = (buf.u8(offset) shl 8) or buf.u8(offset + 1)
+        if (len <= 0 || offset + 2 + len > buf.size) return ""
+        val raw = buf.bytes(offset + 2, len)
+        if (raw.size >= 2 &&
+            ((raw[0] == 0xFE.toByte() && raw[1] == 0xFF.toByte()) ||
+                (raw[0] == 0xFF.toByte() && raw[1] == 0xFE.toByte()))
+        ) {
+            return String(raw, Charsets.UTF_16).trimEnd('\u0000')
+        }
+        return String(raw, Charsets.UTF_8).trimEnd('\u0000')
     }
 
     /** trak → udta → meta → ilst 的文本原子值（typeFlags=1，UTF-8；跳过 covr/----） */
@@ -234,6 +356,14 @@ internal class Mp4BoxReader(private val data: ByteArray) {
         val n = len.coerceAtMost(data.size - i)
         return String(data, i, n, Charsets.UTF_8).trimEnd('\u0000')
     }
+
+    /** 原始字节副本（长度已截断到文件尾） */
+    fun bytes(offset: Int, len: Int): ByteArray {
+        if (len <= 0) return ByteArray(0)
+        val i = offset.coerceIn(0, data.size)
+        val n = len.coerceAtMost(data.size - i)
+        return data.copyOfRange(i, i + n)
+    }
 }
 
 /** MP4 常见 box 类型（findBoxChain/enumerateRaw 对齐用白名单：
@@ -257,6 +387,10 @@ internal val KNOWN_BOX_TYPES = setOf(
     0x746B6864, // tkhd
     0x6D646864, // mdhd
     0x73747473, // stts
+    0x7374737A, // stsz
+    0x73747363, // stsc
+    0x7374636F, // stco
+    0x636F3634, // co64
     0x74726566, // tref
     0x63686170, // chap
     0x6368706C, // chpl

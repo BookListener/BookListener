@@ -112,7 +112,7 @@ m4b 的正确「合集」不是把多卷并成一个专辑，而是**三层**（
 - **章节数用外部工具数，不要用 `len(mp4.chapters)`**：
   - 装了 ffprobe：`ffprobe -v error -show_chapters -of csv "x.m4b" | tail -n +2 | wc -l`
   - **没装 ffprobe**（imageio-ffmpeg 只带 ffmpeg）：`ffmpeg -v error -i "x.m4b" -f ffmetadata - | grep -c '\[CHAPTER\]'`
-- ⚠️ **mutagen 对 >255 章的 m4b 只读到 255**（读取上限，非文件缺陷）。实测 408/304/523 章的三个文件一律被报成 255，ffprobe 计数正确。以外部工具为准。
+- ⚠️ **mutagen 对 >255 章的 m4b 只读到 255**（`MP4Chapters.load` 只解析 `moov/udta/chpl`，而 chpl 条目计数是 1 字节 → 这是 **chpl 的计数上限**，不是文件缺陷；章节的真正标准载体是章节轨 text sample，无此限制）。实测 408/304/523 章的三个文件一律被报成 255，ffprobe 计数正确。以外部工具为准。
 - 另外注意 mutagen 1.48 的 `MP4.chapters` 元素是 `Chapter` 对象、不是可排序的 key，取前几章要用 `list(rec.chapters)[:3]`。
 - 时长、`stik`（应=2）、封面尺寸也从 mutagen/ffprobe 抽查。
 - `scripts/verify_m4b.py` 已按此实现：章节数自动选 ffprobe → ffmpeg(ffmetadata) 兜底，标签/时长/封面用 mutagen，系列层读 `----:com.apple.iTunes:SERIES`/`SERIES-PART`（©ser/©sno 兜底），并检查 6 个 freeform 齐全、`disk[0]` 与系列序号一致。
@@ -139,7 +139,7 @@ python verify_m4b.py "E:/.../m4b" --expect 54,46,144   # 按文件名顺序比�
 | ffmpeg `Tag text incompatible with output codec id` | 源带 `bin_data(text)` 数据流 | 同上，只 map 音轨 |
 | mutagen 写 `----` 报 `TypeError: can't concat str to bytes` | freeform 值必须 `MP4FreeForm(bytes)` | `MP4FreeForm(v.encode("utf-8"))`，别直接赋 str |
 | 构建后系列 atom 全丢了 | ffmpeg 实测丢弃全部 freeform `----` 与 `©ser`/`©sno` | 构建后 mutagen 补写（tag_m4b.py） |
-| mutagen 只读到 255 章 | mutagen 读取上限 | 用 ffprobe / `ffmpeg -f ffmetadata -` 数章节 |
+| mutagen 只读到 255 章 | mutagen 只解析 chpl（1 字节 count 上限） | 用 ffprobe / `ffmpeg -f ffmetadata -` 数章节 |
 | `sorted(mp4.chapters)` 报 TypeError | mutagen 1.48 元素是 `Chapter` 对象 | 用 `list(rec.chapters)[:3]` |
 | 文件名排序乱 | 中文数字按码点排 | 改阿拉伯补零 |
 | 读取标签全是 None | heredoc 里 `'\\xa9alb'` 被当字面反斜杠 | Python 源码里用单反斜杠 `'\xa9alb'` |

@@ -5,7 +5,8 @@
 ## 1. 容器事实
 
 - `m4b` 与 `m4a` 是**同一个容器**（ISO BMFF / MP4），差别只在扩展名。iTunes/Apple Books 约定用 `.m4b` 表示「有声书」，靠 `stik=2` 识别。
-- 有声书相对普通音频的**唯一实质增量是 `chpl` atom（章节）**。没有 `chpl` 的 m4b 在播放器里就是一整条音轨，不能跳集。
+- 有声书相对普通音频的实质增量是**章节数据**（两道并存）：Apple 标准**章节标记轨**（主轨 `tref/chap` 引用的 disabled text track，每样本 = 16-bit 长度前缀 + Unicode 章节名，TN2174 形态）+ Nero **`chpl` 原子**（纯「时间点 + 名称」列表）。`ffmpeg -map_chapters` 会**双写**两者（章节名与时间都写）。
+- 章节名以**章节轨 text sample 为准**（Apple/ffprobe 生态读这里）；`chpl` 是备份/兼容层，mutagen 只读 chpl。没有章节数据的 m4b 在播放器里就是一整条音轨，不能跳集。
 - 因此「每集一章」是把 m4a 集群升级成有声书的核心动作，比标签更关键。
 
 ## 2. 三层结构（核心）
@@ -124,7 +125,8 @@ m.save()
 |---|---|---|---|
 | `©nam` `©alb` `©ART` `aART` `©gen` | ✅ | ✅ | 均可 |
 | `disk` `trkn` | ✅（`-metadata` 语义受限） | ✅ | 用 mutagen 更可控 |
-| `chpl`（章节） | ✅（`-map_chapters`） | ✅（≤255 章） | 构建时用 ffmpeg |
+| 章节轨 text sample（章节名） | ✅（`-map_chapters` 写入，TN2174 形态） | ❌（`MP4Chapters` 无写入 API） | 构建时用 ffmpeg，章节名随 FFMETADATA title 落盘 |
+| `chpl`（Nero 章节表） | ✅（`-map_chapters` 同时双写） | ❌（`MP4Chapters` 无写入 API） | 构建时用 ffmpeg，勿依赖 mutagen |
 | freeform `----`、`©ser`、`©sno` | ❌ **实测拷贝即丢** | ✅ | **必须 mutagen 补写** |
 | `stik` | 各版本行为不一（2016 版拷贝幸存，新版构建路径不保证） | ✅ | 一律 mutagen 写最稳 |
 | 封面 `covr` | ✅（`attached_pic`） | ✅ | 构建时用 ffmpeg |
@@ -133,8 +135,8 @@ m.save()
 
 ## 6. 读取上限（重要）
 
-- **mutagen 的 `MP4.chapters` 最多只读到 255 章**，超过部分静默截断。这不是文件损坏。
-- 校验章节数必须用 ffprobe：
+- **mutagen 的 `MP4.chapters` 最多只读到 255 章**，超过部分静默截断。这不是文件损坏，也不是 m4b 本身的限制：mutagen 1.48.1 的 `MP4Chapters.load` 只解析 `moov/udta/chpl`（`_can_load` 仅认该路径），而 chpl 条目计数只有 **1 字节** → 255 是 **chpl 的计数上限**。章节的真正标准载体是章节轨 text sample（无 255 限制，ffprobe 读那里）。
+- 校验章节数必须用 ffprobe（读章节轨 text sample）：
 
 ```bash
 ffprobe -v error -show_chapters -of csv "x.m4b" | tail -n +2 | wc -l
