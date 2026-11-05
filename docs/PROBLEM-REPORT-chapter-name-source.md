@@ -1,0 +1,73 @@
+# 问题报告：m4b 章节名解析来源错误（ilst → 章节轨 text sample）
+
+- 版本：v2.2.25 / versionCode 123（修复）
+- 发现：用户质询「skill 创建的 m4b 不受 255 限制、chpl 只是备份」→ 完整读 skill + 重新 dump 探针字节
+- 影响：`Mp4ChapterReader` 章节名对真实生态文件**永远读空**，线上靠 `chpl` 兜底补名
+
+## 1. 现象与旧实现假设
+
+旧实现 `readITunesChapters`：主轨 `tref/chap` → 章节轨 → `stts` 时间点；章节名读
+**章节轨 `trak/udta/meta/ilst` 文本原子**（`readTrackIlstTexts`）。该结构在真实工具
+（ffmpeg `-map_chapters`、iTunes、Apple Books）产出的文件中**不存在**。
+
+为什么线上「看起来正常」：ffmpeg 把同一批章节名**双写**——Apple 标准章节轨（text sample）
++ `chpl` 原子。读取链为「iTunes 时间点 + 空名 → chpl 补标题」，两处标题恰好同值，
+所以结果正确纯属**碰巧**。
+
+## 2. 字节级证据（probe_chapters.m4b，ffmpeg Lavf58.76.100，10074B）
+
+| 位置 | 结构 |
+|---|---|
+| `moov@28` size=1746 | `mvhd@36`（v0，timescale=1000，duration=2000） |
+| `trak#1@144` size=921 | `tkhd@152` track_ID=1、`edts@244`、`tref@280` size=20 → `chap@288`（track_ID=2）、`mdia@300` |
+| `trak#2@1065` size=519 | 章节轨：`tkhd@1073` track_ID=2、`mdia@1201` |
+| 章节轨 mdia | `mdhd@1209`（timescale=1000、duration=2000）、`hdlr@1241`（handler=`text`、`SubtitleHandler`）、`minf@1289`→`gmhd@1297`/`dinf@1373`/`stbl@1409` |
+| stbl@1409 | `stsd@1417`（format=`text`）、`stts@1492`（2×1000）、`stsc@1516`（chunk1→2）、`stsz@1544`（sample_size=23，count=2）、`stco@1564`（chunk_offset=1790） |
+| 样本 @1790 | `00 09` + UTF-8「第一章」（9B）+ 尾部 `encd` box（12B） |
+| 样本 @1813 | `00 09` + UTF-8「第二章」 |
+| `udta@1584`→`chpl@1725` | 2 条：0 / 10,000,000（100ns），标题「第一章」「第二章」 |
+
+`00 09` 即 16-bit 长度前缀 9——Apple TN2174「Chapter Marker Sample」标准格式。
+
+## 3. 决定性对照实验（/tmp 副本，仓库文件未动）
+
+| 操作 | ffprobe `-show_chapters` title | mutagen `chapters` |
+|---|---|---|
+| 改章节轨样本 1 名（前缀 9→7，写「第X章」） | 变「第X章」（样本 2 变空） | 不变 |
+| 只改 chpl 标题（等长 9B，写 `CH1_CHPL!`） | **不变**（仍「第一章」） | 变 `CH1_CHPL!` |
+
+结论：**ffprobe/Apple 生态读章节轨 text sample；mutagen 只读 chpl**。
+旧实现「读 ilst」与两者都不一致——ilst 是自研假设、查无实据。
+
+## 4. 根因与修复
+
+根因：解析器按**非标自研假设**（ilst 逐样本名）开发，从未用真实文件交叉验证；
+这是继 v2.2.22 freeform `\0` 串联、v2.2.24 chpl 单位之后的**第三次同类缺陷**。
+
+修复（`Mp4ChapterReader`）：
+
+1. 新增 `readTrackTextSamples`：`stbl` 内 `stsz`（固定 `sample_size` / `sample_size=0` 逐样本数组）+
+   `stsc`（chunk→样本数映射）+ `stco`/`co64`（chunk 偏移）→ 逐样本偏移；读 16-bit 长度前缀 +
+   UTF-8（BOM 时 UTF-16），超出前缀声明的尾部数据忽略（TN2174）。
+2. 章节名 = `readTrackTextSamples(...).ifEmpty { readTrackIlstTexts(...) }`——**text sample 优先、ilst 降级兜底**。
+3. `KNOWN_BOX_TYPES` 增 `stsz/stsc/stco/co64`（白名单缺失会导致逐字节跳过、三表不可达）。
+4. `Mp4BoxReader.bytes(offset,len)` 提供样本文本原始字节。
+
+> 实施踩坑：`stsc` fourcc 首次误写为 `0x73746373`（'stcs'），真实值为 `0x73747363`（'stsc'）→
+> 章节名读空、测试暴露后修正。记录以警示 fourcc 硬编码。
+
+## 5. 验证
+
+- 真实文件：probe_chapters.m4b → 0ms/「第一章」、1000ms/「第二章」（text sample 路径）。
+- 决定性对照（单测固化）：等长篡改 chpl 标题为 `CH1_CHPL!` → 仍读「第一章」。
+- 构造覆盖：`stsz` 变长 + `stsc` 多 chunk + 前缀外尾部字节忽略 + ilst 并存时取 text sample。
+- 保留构造并声明：ilst 兜底（真实生态无此结构）、纯 chpl 回退（ffmpeg 总双写）。
+- 全量 UT 347 用例 0 失败；debug APK 123。
+
+## 6. 文档同步
+
+- SPECS §十二.4 例外清单（旧「章节轨 ilst 名不可真实化」表述删除）、§十五.2、§十六.2。
+- openspec change `2026-11-05-m4b-chapter-text-samples`（已归档，m4b-audiobook-chapters 1 requirement MODIFIED）。
+- skill `references/m4b-tag-model.md` §1/§5/§6、`SKILL.md` 步骤 5/坑表、`verify_m4b.py` 注释：
+  明确 ffmpeg `-map_chapters` **双写**（章节轨 text sample + chpl）；255 是 **chpl 的 1 字节计数上限**，
+  mutagen `MP4Chapters` 只解析 chpl 且**无写入 API**。
