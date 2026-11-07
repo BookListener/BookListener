@@ -71,3 +71,40 @@
 - skill `references/m4b-tag-model.md` §1/§5/§6、`SKILL.md` 步骤 5/坑表、`verify_m4b.py` 注释：
   明确 ffmpeg `-map_chapters` **双写**（章节轨 text sample + chpl）；255 是 **chpl 的 1 字节计数上限**，
   mutagen `MP4Chapters` 只解析 chpl 且**无写入 API**。
+
+## 7. 附：mutagen 章节写入能力实证（2026-11-07 复核，等级：已核实）
+
+用户审核意见提出「mutagen 能写 chpl——不成立」。复核结论：**意见成立**，并补两点正面事实。
+
+### 7.1 源码事实（mutagen 1.48.1，`mutagen/mp4/__init__.py`）
+
+- `MP4Chapters(Sequence)` docstring 原文 `Supports the 'moov.udta.chpl' box.`；自定义方法仅
+  `__init__ / __len__ / __getitem__ / load / _can_load / _parse_mvhd / _parse_chpl / pprint`
+  —— **无 save/write/set**；另继承 `Sequence` 的 `count/index`。
+- `_can_load` 只认 `moov.udta.chpl` + `moov.mvhd` → **纯章节轨（无 chpl）文件 `MP4.chapters` 为 None**。
+  这从反面解释了 ffmpeg `-map_chapters` 为何必须双写：章节轨服务 Apple/ffprobe 生态，chpl 服务 mutagen 生态。
+- `MP4.chapters` 由 `_load` 直接赋值（`self.chapters = self.MP4Chapters(...)`），类上无 property
+  （实测 `'chapters' not in MP4.__dict__`）→ 任意赋值合法、不报错，也不参与保存。
+- `MP4.save → FileType.save → MP4Tags.save`：后者 `__save()` 只定位 `moov/udta/meta/ilst`
+  （缺失走 `__save_new` 新建 udta/meta/ilst），**从不读取 `self.chapters`**。插入/替换 ilst 时会同步修正
+  moov 内偏移（`stco` 等），故文件体积会变，但 chpl 与章节轨内容逐字节不变。
+
+### 7.2 四条实测（/tmp 副本，仓库探针未动）
+
+| 路径 | 重读 `chapters` | chpl 区 sha256（前 16 位） |
+|---|---|---|
+| 原始文件 | `(0.0,'第一章'), (1.0,'第二章')` | `cc6b53f11820e470` |
+| ① 整体赋 `list(rec.chapters)` + save | 原样 | `cc6b53f11820e470`（不变） |
+| ② `chapters._chapters.append(Chapter(3.0,'NEW'))` + save | 原样 | 同上（不变） |
+| ③ 新建 `MP4Chapters` 赋值 + save | 原样 | 同上（不变） |
+| ④ 只写 `©nam=TAG_TEST` + save | 原样 | 同上（不变） |
+
+第 ④ 条同时证明：tag 确实写入（读回 `['TAG_TEST']`，文件 10074B → 11107B、
+`ffprobe -show_chapters` 仍 `0.000 第一章 / 1.000 第二章`）—— **save 真实执行但不动 chpl**。
+
+### 7.3 结论（可写入 skill 文档的正面保证）
+
+1. 「mutagen 写 chpl ≤255 章」的说法**彻底不成立**：mutagen 根本没有章节写入能力（连 chpl 都不写）。
+   章节只能由 ffmpeg `-map_chapters`（双写）产出。
+2. 「mutagen 补写标签不会破坏章节」是**可靠保证**——这也是 skill 构建链（ffmpeg 出章节 + mutagen 补系列层
+   标签）能安全分工的机制基础，可放心对已构建 m4b 反复补标签。
