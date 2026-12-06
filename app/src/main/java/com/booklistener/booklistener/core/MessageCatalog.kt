@@ -36,6 +36,9 @@ object MessageCatalog {
     val MSG_GLOBAL_SLEEP_DONE = R.string.msg_global_sleep_done
     val MSG_SLEEP_END_UNKNOWN = R.string.msg_sleep_end_unknown
 
+    // v2.2.26：定时播放
+    val MSG_SCHEDULED_NEED_WORK = R.string.scheduled_need_work
+
     // v2.2.4：ALAC m4b 解码失败提示（本版不支持 ALAC）
     val MSG_ALAC_UNSUPPORTED = R.string.msg_alac_unsupported
 

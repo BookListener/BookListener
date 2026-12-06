@@ -183,4 +183,37 @@
 
     <!-- 通知 -->
     <string name="notification_channel_playback">Playback</string>
+    <string name="notification_channel_schedule">Scheduled playback</string>
+
+    <!-- v2.2.26 定时播放 -->
+    <string name="settings_scheduled_row">Scheduled playback</string>
+    <string name="settings_scheduled_row_desc">Start a work automatically at a fixed time</string>
+    <string name="settings_scheduled_row_on">Daily %1$s · On</string>
+    <string name="settings_scheduled_row_off">Off</string>
+    <string name="settings_scheduled_title">Scheduled playback</string>
+    <string name="settings_scheduled_desc">At the set time the chosen work starts playing. Exact alarms need the "Alarms &amp; reminders" permission; without it the reminder can be delayed by up to 15 minutes.</string>
+    <string name="scheduled_enable">Enable</string>
+    <string name="scheduled_time">Time</string>
+    <string name="scheduled_work">Work</string>
+    <string name="scheduled_work_none">Not selected</string>
+    <string name="scheduled_work_picker">Choose a work</string>
+    <string name="scheduled_work_empty">No local works available</string>
+    <string name="scheduled_start_mode">Start point</string>
+    <string name="scheduled_start_resume">Resume last position</string>
+    <string name="scheduled_start_first">From the first track</string>
+    <string name="scheduled_volume_cap">Volume cap</string>
+    <string name="scheduled_grant_title">Exact alarms</string>
+    <string name="scheduled_granted">Granted</string>
+    <string name="scheduled_not_granted">Not granted · tap to allow</string>
+    <string name="scheduled_next">Next: %1$s</string>
+    <string name="scheduled_no_next">Next: off</string>
+    <string name="scheduled_need_work">Select a work first</string>
+    <string name="scheduled_notifications_off">Notifications are off, so fallback reminders cannot appear</string>
+    <string name="scheduled_invalid_target">The selected work is missing</string>
+    <string name="scheduled_missed_title">Scheduled playback missed</string>
+    <string name="scheduled_missed_text">The %1$s schedule was missed (device off or battery saver)</string>
+    <string name="scheduled_ready_title">Time to listen</string>
+    <string name="scheduled_ready_text">Tap to start scheduled playback</string>
+    <string name="scheduled_invalid_title">Scheduled playback skipped</string>
+    <string name="scheduled_invalid_text">The selected work is no longer available</string>
 </resources>

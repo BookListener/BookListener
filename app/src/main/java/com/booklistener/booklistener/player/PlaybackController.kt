@@ -36,6 +36,15 @@ object PlaybackController {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var player: ExoPlayer? = null
     private var positionTicker: Job? = null
+    private var fadeJob: Job? = null
+
+    /**
+     * 定时关闭计时器（v2.2.26）：归属播放层而非 ViewModel——ViewModel 随 Activity 销毁，
+     * 计时器必须与播放器同生命周期，"设完定时后退出界面仍生效"才有保障。
+     */
+    val sleepTimer: SleepTimerController by lazy {
+        SleepTimerController(scope, onExpire = { PlaybackController.pause() })
+    }
 
     private val _state = MutableStateFlow(PlaybackState())
     val state: StateFlow<PlaybackState> = _state.asStateFlow()
@@ -98,6 +107,9 @@ object PlaybackController {
 
     private var pendingQueue: PendingQueue? = null
 
+    /** 定时播放的渐入参数（Service 尚未创建时暂存，attach 后应用） */
+    private var pendingFadeIn: Pair<Int, Int>? = null
+
     /** Service 创建播放器后注册 */
     fun attach(exoPlayer: ExoPlayer) {
         player = exoPlayer
@@ -109,11 +121,17 @@ object PlaybackController {
             pendingQueue = null
             applyQueue(q.items, q.startIndex, q.startPositionMs, q.autoPlay, q.ownerId)
         }
+        pendingFadeIn?.let { (seconds, cap) ->
+            pendingFadeIn = null
+            fadeIn(seconds, cap)
+        }
     }
 
     /** Service 销毁时解绑 */
     fun detach(player: Player) {
         positionTicker?.cancel()
+        fadeJob?.cancel()
+        sleepTimer.cancelAll()
         player.removeListener(playerListener)
         if (this.player === player) this.player = null
         _state.value = PlaybackState()
@@ -143,6 +161,49 @@ object PlaybackController {
             return
         }
         applyQueue(items, startIndex, startPositionMs.coerceAtLeast(0L), autoPlay = false, ownerId)
+    }
+
+    /**
+     * v2.2.26 定时播放：到点播放的队列——带起点位置 + 音量渐入。
+     * 与 [setQueue] 的差别只有两处：支持 startPositionMs；从 0 渐入到 [volumeCapPercent]（避免半夜全音量出声）。
+     */
+    fun startScheduledQueue(
+        items: List<PlayableItem>,
+        startIndex: Int,
+        startPositionMs: Long,
+        ownerId: String?,
+        fadeInSeconds: Int,
+        volumeCapPercent: Int
+    ) {
+        queueOwnerId = ownerId
+        val p = player
+        if (p == null) {
+            pendingQueue = PendingQueue(items, startIndex, startPositionMs.coerceAtLeast(0L), true, ownerId)
+            pendingFadeIn = fadeInSeconds to volumeCapPercent
+            return
+        }
+        applyQueue(items, startIndex, startPositionMs.coerceAtLeast(0L), autoPlay = true, ownerId)
+        fadeIn(fadeInSeconds, volumeCapPercent)
+    }
+
+    /** 音量渐入：0 → cap%，步进 100ms；seconds<=0 直接落到目标音量 */
+    private fun fadeIn(seconds: Int, capPercent: Int) {
+        val p = player ?: return
+        fadeJob?.cancel()
+        val target = (capPercent.coerceIn(0, 100)) / 100f
+        if (seconds <= 0) {
+            p.volume = target
+            return
+        }
+        p.volume = 0f
+        val steps = (seconds * 10).coerceAtLeast(1)
+        fadeJob = scope.launch {
+            for (i in 1..steps) {
+                p.volume = target * i / steps
+                delay(100)
+            }
+            p.volume = target
+        }
     }
 
     private fun applyQueue(

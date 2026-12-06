@@ -10,6 +10,10 @@
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- v2.2.26 定时播放：精确闹钟（Android 14 起新装默认拒绝，运行时引导用户开启） -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <!-- v2.2.26 定时播放：开机后重排闹钟（只重排，不直接播放） -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <application
         android:allowBackup="true"
@@ -62,6 +66,21 @@
             android:name=".player.MediaPlayService"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
+
+        <!-- v2.2.26 定时播放：到点触发 / 开机与改时重排 -->
+        <receiver
+            android:name=".player.ScheduledPlaybackReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.booklistener.action.SCHEDULED_FIRE" />
+                <action android:name="com.booklistener.action.SCHEDULED_START_NOW" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
+            </intent-filter>
+        </receiver>
     </application>
 
 </manifest>

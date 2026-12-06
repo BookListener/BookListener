@@ -45,6 +45,12 @@ import com.booklistener.player.MediaPlayService
 import com.booklistener.player.PlayableItem
 import com.booklistener.player.PlaybackController
 import com.booklistener.player.PlaybackState
+import com.booklistener.player.ScheduledPlaybackScheduler
+import com.booklistener.player.SleepTimerExpiry
+import com.booklistener.core.ScheduledPlaybackPlan
+import com.booklistener.core.ScheduledPlaybackPlanStore
+import com.booklistener.core.ScheduledPlaybackTime
+import com.booklistener.core.ScheduledStartMode
 import com.booklistener.source.WebDavAudioSource
 import com.booklistener.source.WebDavCredential
 import com.booklistener.source.WebDavDirEntry
@@ -252,23 +258,38 @@ class PlayerViewModel @JvmOverloads constructor(
         setPlaybackSpeed(PlaybackSpeedTiers.next(_playbackSpeed.value))
     }
 
-    // ---- v1.6.7 定时关闭：一次性（设置时刻起倒计时，到点暂停）----
-    private val _sleepOnceRemaining = MutableStateFlow<Long?>(null)
-    val sleepOnceRemaining: StateFlow<Long?> = _sleepOnceRemaining.asStateFlow()
-    private val _sleepOnceMode = MutableStateFlow(SleepTimerMode.OFF)
-    val sleepOnceMode: StateFlow<SleepTimerMode> = _sleepOnceMode.asStateFlow()
-    private val _sleepOnceMinutes = MutableStateFlow(0)
-    val sleepOnceMinutes: StateFlow<Int> = _sleepOnceMinutes.asStateFlow()
-    private var sleepOnceJob: kotlinx.coroutines.Job? = null
+    // ---- v1.6.7 定时关闭；v2.2.26 计时器迁到播放层（PlaybackController.sleepTimer）----
+    // 计时必须与播放器同生命周期：挂在 viewModelScope 时，退出界面或进程被回收后定时就失效了。
+    private val sleepTimer = PlaybackController.sleepTimer
+
+    val sleepOnceRemaining: StateFlow<Long?> = sleepTimer.remainingMs
+
+    /** 展示模式由计时器状态派生（Activity 重建后仍能还原"剩余/播完本章"） */
+    val sleepOnceMode: StateFlow<SleepTimerMode> =
+        kotlinx.coroutines.flow.combine(sleepTimer.remainingMs, sleepTimer.onceKind) { remaining, kind ->
+            when {
+                remaining == null -> SleepTimerMode.OFF
+                kind == com.booklistener.player.SleepTimerController.Kind.END_OF_TRACK -> SleepTimerMode.END_OF_TRACK
+                else -> SleepTimerMode.MINUTES
+            }
+        }.stateIn(
+            viewModelScope,
+            kotlinx.coroutines.flow.SharingStarted.Eagerly,
+            if (sleepTimer.remainingMs.value == null) SleepTimerMode.OFF else SleepTimerMode.MINUTES
+        )
+
+    val sleepOnceMinutes: StateFlow<Int> = sleepTimer.onceMinutes
 
     fun setSleepTimerOnce(minutes: Int) {
         if (minutes <= 0) {
             cancelSleepTimerOnce()
             return
         }
-        _sleepOnceMode.value = SleepTimerMode.MINUTES
-        _sleepOnceMinutes.value = minutes
-        startSleepOnce(minutes * 60_000L)
+        sleepTimer.startOnce(
+            remainingMs = minutes * 60_000L,
+            minutes = minutes,
+            kind = com.booklistener.player.SleepTimerController.Kind.MINUTES
+        )
     }
 
     /** 听完本章节：剩余 = 当前曲目时长 - 当前位置，到点暂停 */
@@ -278,66 +299,44 @@ class PlayerViewModel @JvmOverloads constructor(
             _eventMsg.value = getString(MessageCatalog.MSG_SLEEP_END_UNKNOWN)
             return
         }
-        _sleepOnceMode.value = SleepTimerMode.END_OF_TRACK
-        _sleepOnceMinutes.value = 0
-        startSleepOnce((st.durationMs - st.positionMs).coerceAtLeast(0L))
+        sleepTimer.startOnce(
+            remainingMs = (st.durationMs - st.positionMs).coerceAtLeast(0L),
+            minutes = 0,
+            kind = com.booklistener.player.SleepTimerController.Kind.END_OF_TRACK
+        )
     }
 
     /**
      * 启动一次性倒计时（internal 暴露毫秒级剩余时长供测试注入）。
-     * 用 delay 递减实现，不依赖系统时钟（Robolectric 虚拟推进可测）。
+     * v2.2.26：截止点按 elapsedRealtime 计算，Doze 下不会整体延后。
      */
     internal fun startSleepOnce(remainingMs: Long) {
-        sleepOnceJob?.cancel()
-        sleepOnceJob = viewModelScope.launch {
-            var remain = remainingMs
-            _sleepOnceRemaining.value = remain
-            while (remain > 0) {
-                delay(1000)
-                remain -= 1000
-                _sleepOnceRemaining.value = remain.coerceAtLeast(0)
-            }
-            PlaybackController.pause()
-            _sleepOnceRemaining.value = null
-            _sleepOnceMode.value = SleepTimerMode.OFF
-            _sleepOnceMinutes.value = 0
-            _eventMsg.value = getString(MessageCatalog.MSG_SLEEP_TIMER_DONE)
-        }
+        sleepTimer.startOnce(
+            remainingMs = remainingMs,
+            minutes = 0,
+            kind = com.booklistener.player.SleepTimerController.Kind.MINUTES
+        )
     }
 
     fun cancelSleepTimerOnce() {
-        sleepOnceJob?.cancel()
-        _sleepOnceRemaining.value = null
-        _sleepOnceMode.value = SleepTimerMode.OFF
-        _sleepOnceMinutes.value = 0
+        sleepTimer.cancelOnce()
     }
 
     // ---- v1.6.7 全局定时关闭：每次开始播放重置倒计时，到点暂停；一次性激活期间不触发 ----
     private val _globalSleepMinutes = MutableStateFlow(prefs.getInt(KEY_GLOBAL_SLEEP_MINUTES, 0))
     val globalSleepMinutes: StateFlow<Int> = _globalSleepMinutes.asStateFlow()
-    private var globalSleepJob: kotlinx.coroutines.Job? = null
 
     fun setGlobalSleepMinutes(minutes: Int) {
         prefs.edit().putInt(KEY_GLOBAL_SLEEP_MINUTES, minutes).commit()
         _globalSleepMinutes.value = minutes
-        if (minutes <= 0) {
-            globalSleepJob?.cancel()
-            globalSleepJob = null
-            return
-        }
+        sleepTimer.setGlobalMinutes(minutes)
         // 设置时若正在播放，立即按当前播放会话开始计时
-        if (PlaybackController.state.value.isPlaying) startGlobalSleepTimer(minutes)
+        if (minutes > 0 && PlaybackController.state.value.isPlaying) startGlobalSleepTimer(minutes)
     }
 
     /** 启动全局倒计时（internal 暴露分钟粒度供测试注入 0 分钟立即到点） */
     internal fun startGlobalSleepTimer(minutes: Int) {
-        globalSleepJob?.cancel()
-        globalSleepJob = viewModelScope.launch {
-            delay(minutes * 60_000L)
-            if (_sleepOnceRemaining.value != null) return@launch
-            PlaybackController.pause()
-            _eventMsg.value = getString(MessageCatalog.MSG_GLOBAL_SLEEP_DONE)
-        }
+        sleepTimer.startGlobal(minutes)
     }
 
     // ---- v1.6.7 AB 段重复：设 A/B 点，播放到 B 自动跳回 A；换曲自动清除 ----
@@ -373,6 +372,89 @@ class PlayerViewModel @JvmOverloads constructor(
     /** 播放位置到达 B 点时应跳回 A 循环（纯逻辑，可单测） */
     internal fun shouldLoopAb(positionMs: Long, abA: Long?, abB: Long?): Boolean =
         abA != null && abB != null && abB > abA && positionMs >= abB
+
+    // ---- v2.2.26 定时播放（spec: scheduled-playback）：到点从库里重建队列并起播 ----
+    private val scheduledStore = ScheduledPlaybackPlanStore(getApplication())
+    private val _scheduledPlan = MutableStateFlow(scheduledStore.load())
+    val scheduledPlan: StateFlow<ScheduledPlaybackPlan> = _scheduledPlan.asStateFlow()
+
+    private val _exactAlarmGranted = MutableStateFlow(ScheduledPlaybackScheduler.canScheduleExact(getApplication()))
+    val exactAlarmGranted: StateFlow<Boolean> = _exactAlarmGranted.asStateFlow()
+
+    private val _notificationsEnabled =
+        MutableStateFlow(androidx.core.app.NotificationManagerCompat.from(getApplication()).areNotificationsEnabled())
+    val notificationsEnabled: StateFlow<Boolean> = _notificationsEnabled.asStateFlow()
+
+    /** 下次触发时刻（毫秒）；未启用或无目标为 null */
+    private val _scheduledNextAt = MutableStateFlow<Long?>(null)
+    val scheduledNextAt: StateFlow<Long?> = _scheduledNextAt.asStateFlow()
+
+    /** 可选作品：仅本地来源（网盘作品到点需联网，第一版不支持） */
+    private val _scheduledWorks = MutableStateFlow<List<AlbumSummary>>(emptyList())
+    val scheduledWorks: StateFlow<List<AlbumSummary>> = _scheduledWorks.asStateFlow()
+
+    /** 进入子页时刷新：授权状态、通知开关、计划、下次触发、可选作品 */
+    fun refreshScheduledState() {
+        _exactAlarmGranted.value = ScheduledPlaybackScheduler.canScheduleExact(getApplication())
+        _notificationsEnabled.value =
+            androidx.core.app.NotificationManagerCompat.from(getApplication()).areNotificationsEnabled()
+        _scheduledPlan.value = scheduledStore.load()
+        publishNextTrigger()
+        loadScheduledWorks()
+    }
+
+    fun loadScheduledWorks() {
+        viewModelScope.launch {
+            val works = withContext(Dispatchers.IO) {
+                val entries = entryStore.load().associateBy { it.id }
+                albumStore.allWorks().filter { entries[it.entryId]?.isLocal == true }
+            }
+            _scheduledWorks.value = works
+        }
+    }
+
+    fun setScheduledEnabled(enabled: Boolean) {
+        val plan = _scheduledPlan.value
+        if (enabled && plan.workId == null) {
+            _eventMsg.value = getString(MessageCatalog.MSG_SCHEDULED_NEED_WORK)
+            return
+        }
+        persistScheduled(plan.copy(enabled = enabled, invalid = false))
+    }
+
+    fun setScheduledTime(hour: Int, minute: Int) {
+        persistScheduled(_scheduledPlan.value.copy(hour = hour, minute = minute))
+    }
+
+    fun setScheduledWork(workId: Long) {
+        persistScheduled(_scheduledPlan.value.copy(workId = workId, invalid = false))
+    }
+
+    fun setScheduledStartMode(mode: ScheduledStartMode) {
+        persistScheduled(_scheduledPlan.value.copy(startMode = mode))
+    }
+
+    fun setScheduledVolumeCap(percent: Int) {
+        persistScheduled(_scheduledPlan.value.copy(volumeCapPercent = percent))
+    }
+
+    private fun persistScheduled(plan: ScheduledPlaybackPlan) {
+        val normalized = plan.normalized()
+        scheduledStore.save(normalized)
+        _scheduledPlan.value = normalized
+        // 未启用/无目标时 schedule() 内部自行取消
+        ScheduledPlaybackScheduler.schedule(getApplication(), normalized)
+        publishNextTrigger()
+    }
+
+    private fun publishNextTrigger() {
+        val p = _scheduledPlan.value
+        _scheduledNextAt.value = if (p.enabled && p.workId != null) {
+            ScheduledPlaybackTime.nextTriggerAt(System.currentTimeMillis(), p.hour, p.minute)
+        } else {
+            null
+        }
+    }
 
     // ---- 文件夹浏览（SAF OpenDocumentTree）----
     // v2.2.0：扫描统一走 ScanCoordinator（scanFactory），不再持有 FolderScanner 实例
@@ -678,6 +760,20 @@ class PlayerViewModel @JvmOverloads constructor(
     init {
         // 启动同步缓存开关到数据源解析器（设置页改开关后由 setFullFileCacheEnabled 实时联动）
         repo.setFullFileCacheEnabled(_fullFileCacheEnabled.value)
+        // v2.2.26：定时关闭计时器在播放层——恢复全局分钟数，并转发到点事件给 UI 提示
+        sleepTimer.setGlobalMinutes(_globalSleepMinutes.value)
+        viewModelScope.launch {
+            sleepTimer.expiries.collect { expiry ->
+                _eventMsg.value = getString(
+                    if (expiry == SleepTimerExpiry.ONCE) {
+                        MessageCatalog.MSG_SLEEP_TIMER_DONE
+                    } else {
+                        MessageCatalog.MSG_GLOBAL_SLEEP_DONE
+                    }
+                )
+            }
+        }
+        publishNextTrigger()
         refreshDirectory()
         refreshWebDavAccounts()
         // 存量修正：早期 folderDisplayName 把路径当文件夹名，启动归一为纯文件夹名（写回 db）

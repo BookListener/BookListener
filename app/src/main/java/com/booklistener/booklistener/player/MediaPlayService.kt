@@ -174,10 +174,23 @@ class MediaPlayService : MediaSessionService() {
                         .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
                         .build()
                 )
-                .setOnAudioFocusChangeListener { _ -> }
+                .setOnAudioFocusChangeListener { change -> onAudioFocusChange(change) }
                 .build()
             audioFocusRequest = request
             am.requestAudioFocus(request)
+        }
+    }
+
+    /**
+     * v2.2.26：焦点响应（此前是空实现，只申请不响应）。
+     * 定时播放在无人值守时出声，若不响应焦点会与通话/其他播放器叠音；
+     * 失焦一律暂停，重新获得焦点不自动恢复（恢复播放由用户手动，沿用 v2.2.3 语义）。
+     */
+    private fun onAudioFocusChange(change: Int) {
+        when (change) {
+            AudioManager.AUDIOFOCUS_LOSS,
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> PlaybackController.pause()
+            else -> Unit
         }
     }
 

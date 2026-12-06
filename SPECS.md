@@ -375,3 +375,32 @@ v2.1.9 已删除 `enterFolderWithRecord`（条目级队列 ownerId=entryId）—
 - 定位失败 → 回退整读**仅限 ≤64MB 文件**（`MOOV_FALLBACK_LIMIT`）；>64MB 大文件定位失败直接判定失败并记诊断（整读必然 OOM，v2.2.6 实测 615MB 整读失败）。
 - 解析（v2.2.19 修订）：m4a/mp4/alac/m4b **全部自研解析、不再调用 Media3 `Mp4Extractor`**——分步诊断铁证（v2.2.18 `probeByPath`）：第2063集 moov 读取全完成（152049B 就绪）、卡在 `extractor.extract`，Media3 对 moov-only 字节在 Android 设备上死循环（JVM 探针 522ms、设备上 >10s 超时），而自研解析器对同字节毫秒级完成。解析链：`Mp4IlstReader`（标签，遍历 ilst 全原子较 Media3 更全，实测 Media3 独有条目=[]；`----` 自由格式按标准 mean/name/data 三子原子解析，v2.2.22 修正，spec: 2026-11-01-freeform-standard-mean-name-data）+ `readDurationMs`（mvhd 时长，v2.2.18 起；Media3 对 moov-only 字节解析不出时长，实测 dur=null；**v2.2.22 修正偏移**：旧实现 base 多跳 8 字节（误读 rate/volume 恒 256000ms、v1 文件恒 0ms），改为直接以 mvhd 内容起始读 version/flags，v0/v1 分支正确取 timescale/duration，详见 docs/PROBLEM-REPORT-readDurationMs.md）+ `Mp4ChapterReader`（章节；章节轨时间点走 stts 累计 + mdhd timescale，**章节名走章节轨 text sample**——TN2174：16-bit 长度前缀 + UTF-8/UTF-16，样本偏移由 stsz/stsc/stco(co64) 计算，v2.2.25 修正旧实现只读 ilst 对真实文件永远读空、靠 chpl 碰巧兜底的问题；chpl 条目时间戳**固定 100ns 单位**，与 mvhd timescale 无关——v2.2.24 修正，旧实现按 movie timescale 换算错 10000 倍，实测 ffmpeg/mutagen 双工具交叉验证，详见 docs/PROBLEM-REPORT-chpl-timestamp-unit.md）+ `readCover`（封面）。mp3/flac/ogg 仍走 Media3（整读头部，无此问题）；WebDAV 网盘无标签解析，不涉及；播放侧为 Media3 流式，无此问题。
 - v2.2.17 健壮性：单文件标签解析放入独立线程池 + 10s 超时（`tagExecutor` + `Future.get` + `cancel(true)`），任何单文件（SAF 读取卡死/解析死循环）超时即放弃（文件名兜底 + 记 error）继续下一个，scan 不被单文件拖死；`probeByPath` 实时分步进度（打开 SAF/读头部/定位 moov/读 moov/开始解析，ConcurrentHashMap 跨线程可见），超时中断后 error 弹窗仍能显示卡在哪一步。
+
+---
+
+## 十七、定时播放与定时关闭的归属（v2.2.26）
+
+> 已实现（v2.2.26，openspec: scheduled-playback）。本节只写"为什么这么放"，实现细节看代码与提案。
+
+### 1. 定时播放（到点开始播放）
+- 计划：单条、**绑 works 作品（workId）**，字段 enabled / hour / minute / workId / startMode（RESUME 续播·FIRST 第一章）/ fadeInSeconds / volumeCapPercent；存 `player_prefs`，不新增表（续播进度复用 `work_progress`）。
+- 目标载体：**只允许本地来源作品**。网盘作品到点需联网 + 凭据有效 + 直链解析成功，失败是静默的；网盘计划留待二期。
+- 触发链：`AlarmManager`（`setAlarmClock`）→ `ScheduledPlaybackReceiver` → `MediaPlayService.start()` → `PlaybackLauncher.launchScheduled` → `ScheduledPlaybackQueue.build`（作品 → 条目 → 曲目清单 → 进度定位）→ `PlaybackController.startScheduledQueue`（带起点 + 渐入）。**全程不碰 ViewModel / Activity**：到点那一刻进程是冷的，UI 侧任何状态都不可用。
+- 队列构建（`ScheduledPlaybackQueue`）与 UI 播放入口共用同一份 Uri 解析规则（`PlaybackLauncher.resolveAll`：虚拟轨拆整轨解析、失败回退原始 path），禁止在 Receiver 里另写一份。
+- 授权：`SCHEDULE_EXACT_ALARM`（API 31+；Android 14 起新装默认拒绝，需引导"闹钟与提醒"）。**禁用 `USE_EXACT_ALARM`**——Google Play 只放给闹钟/日历/计时器类，媒体播放器带它会被拒审。
+- 降级：未授权 → `setAndAllowWhileIdle` 不精确闹钟 + 到点**发通知由用户点击起播**。不精确闹钟不享有"后台启动前台服务"豁免，硬起会抛 `ForegroundServiceStartNotAllowedException`，所以降级路径不能是"自己起服务"。
+- 重排：`BOOT_COMPLETED` / `MY_PACKAGE_REPLACED` / `TIME_SET` / `TIMEZONE_CHANGED` / `ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED` **只重排、不播放**（targetSdk 35+ 起 BOOT_COMPLETED 禁止启动 mediaPlayback 前台服务，按更强约束写避免升级 targetSdk 时反噬）。
+- 错过：晚于计划 10 分钟以上即放弃，仅留一条提示通知（"错过不补播"）。
+
+### 2. 到点出声
+- 3 秒音量渐入到计划上限（默认 40%，`player.volume` 倍率，天然不超过当前媒体音量），播放通知带"停止"。
+- 音频焦点：`MediaPlayService` 的焦点监听器从"空实现"改为真实响应——`LOSS` / `LOSS_TRANSIENT` → 暂停，`GAIN` 不自动恢复（恢复由用户手动）。无人值守出声时若不响应焦点，会与通话/其他播放器叠音。
+
+### 3. 定时关闭（v1.6.7 功能，v2.2.26 迁位）
+- 计时器从 `PlayerViewModel`（`viewModelScope + delay`）迁到播放层 `PlaybackController.sleepTimer`（`SleepTimerController`）。**归属判据**：计时器必须与 ExoPlayer 同生命周期——挂在 ViewModel 上时，Activity 一 finish 定时就没了，而播放还在前台服务里继续。
+- 剩余时间按 `SystemClock.elapsedRealtime` 计算截止点，不再用 `delay` 递减：Doze 期间 CPU 挂起、`delay` 不推进，递减法会把 30 分钟等成 50 分钟。
+- 语义与选项不变：一次性（N 分钟 / 播完本章）、全局（每次开始播放重置，一次性激活期间不触发）。UI 读取仍走 ViewModel 同名属性（`sleepOnceRemaining` / `sleepOnceMode` / `sleepOnceMinutes` / `globalSleepMinutes`），由播放层状态派生，Activity 重建后能还原"剩余 / 播完本章"。
+
+### 4. 信息架构
+- 设置主页"播放与外观"区新增独立入口"定时播放"（`AppIcons.Alarm`），与"定时关闭"并列；主页仍只列配置项、不放开关。
+- 子页结构同缓存子页：返回箭头 + 标题（titleMedium）+ 说明 + 配置项卡片；开关、时间（±5 分钟步进）、精确闹钟授权状态（可点击跳转）、下次触发、作品选择、起始方式、音量上限。

@@ -32,6 +32,8 @@ class RepeatModeTest {
             ApplicationProvider.getApplicationContext(),
             AppDatabase::class.java
         ).allowMainThreadQueries().build()
+        // v2.2.26：计时器已迁到播放层（进程单例），用例间必须清掉上一个用例残留的定时
+        com.booklistener.player.PlaybackController.sleepTimer.cancelAll()
     }
 
     private fun newViewModel(): PlayerViewModel =

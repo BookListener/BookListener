@@ -183,4 +183,37 @@
 
     <!-- 通知 -->
     <string name="notification_channel_playback">播放控制</string>
+    <string name="notification_channel_schedule">定时播放</string>
+
+    <!-- v2.2.26 定时播放 -->
+    <string name="settings_scheduled_row">定时播放</string>
+    <string name="settings_scheduled_row_desc">到点自动开始播放指定作品</string>
+    <string name="settings_scheduled_row_on">每天 %1$s · 已开启</string>
+    <string name="settings_scheduled_row_off">关闭</string>
+    <string name="settings_scheduled_title">定时播放</string>
+    <string name="settings_scheduled_desc">到设定时间自动开始播放所选作品。精确到点需授予「闹钟与提醒」权限；未授权时提醒可能延后至多 15 分钟。</string>
+    <string name="scheduled_enable">启用</string>
+    <string name="scheduled_time">时间</string>
+    <string name="scheduled_work">作品</string>
+    <string name="scheduled_work_none">未选择</string>
+    <string name="scheduled_work_picker">选择作品</string>
+    <string name="scheduled_work_empty">暂无可用的本地作品</string>
+    <string name="scheduled_start_mode">起始方式</string>
+    <string name="scheduled_start_resume">续播上次进度</string>
+    <string name="scheduled_start_first">从第一章开始</string>
+    <string name="scheduled_volume_cap">音量上限</string>
+    <string name="scheduled_grant_title">精确闹钟</string>
+    <string name="scheduled_granted">已授权</string>
+    <string name="scheduled_not_granted">未授权 · 点击前往开启</string>
+    <string name="scheduled_next">下次：%1$s</string>
+    <string name="scheduled_no_next">下次：未启用</string>
+    <string name="scheduled_need_work">请先选择作品</string>
+    <string name="scheduled_notifications_off">通知权限已关闭，降级提醒将无法显示</string>
+    <string name="scheduled_invalid_target">所选作品已不存在</string>
+    <string name="scheduled_missed_title">定时播放已错过</string>
+    <string name="scheduled_missed_text">计划时间 %1$s 已错过（关机或省电）</string>
+    <string name="scheduled_ready_title">该听书了</string>
+    <string name="scheduled_ready_text">点按开始定时播放</string>
+    <string name="scheduled_invalid_title">定时播放未执行</string>
+    <string name="scheduled_invalid_text">所选作品已不存在</string>
 </resources>
