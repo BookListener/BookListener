@@ -1,0 +1,99 @@
+# scheduled-playback Specification
+
+## Purpose
+到点自动开始播放本地作品（定时播放），并在同一服务内承载定时关闭的两套计时器。定时播放的触发、队列重建、出声策略与降级路径必须不依赖 Activity / ViewModel ——到点那一刻进程是冷的，唯一可靠的落点是前台播放服务。
+
+## Requirements
+
+### Requirement: 定时播放计划（单条、作品级）
+
+App MUST 支持一条定时播放计划，字段为 `enabled`、`hour`、`minute`、`workId`、`startMode`（`RESUME` 续播 / `FIRST` 从第一章）、`fadeInSeconds`、`volumeCapPercent`。计划的目标对象 MUST 是作品（workId），不得绑定文件夹管理条目或内容文件。
+
+#### Scenario: 保存计划
+
+- **WHEN** 用户在「定时播放」子页选定时间与作品并开启计划
+- **THEN** 计划持久化，且 `ScheduledPlaybackScheduler` 完成一次闹钟写入
+
+#### Scenario: 计划只接受本地作品
+
+- **WHEN** 用户在作品选择器中选择网盘条目的作品
+- **THEN** 该作品不可选（第一版仅本地），提示"暂不支持网盘作品"
+
+### Requirement: 精确闹钟调度与重排
+
+App MUST 使用 `AlarmManager.setAlarmClock` 写入每日计划，并在写入前调用 `canScheduleExactAlarms()`。App MUST 在以下时机重排闹钟：`BOOT_COMPLETED`、`MY_PACKAGE_REPLACED`、`TIME_SET`、`TIMEZONE_CHANGED`、`ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED`、计划变更。
+
+#### Scenario: 开机只重排不播放
+
+- **WHEN** 设备重启后收到 `BOOT_COMPLETED`
+- **THEN** 仅重排下一次闹钟，不得启动播放服务、不得出声
+
+#### Scenario: 授权被撤销后停止调度
+
+- **WHEN** 用户在系统设置中撤销"闹钟与提醒"权限
+- **THEN** App 不再写入精确闹钟，计划行显示"精确度受限"状态，并按降级路径调度
+
+### Requirement: 授权降级路径
+
+未获得 `SCHEDULE_EXACT_ALARM` 时，App MUST 降级为 `setAndAllowWhileIdle` 不精确闹钟，到点后 MUST 发送可点击通知（点击后启动播放），MUST NOT 尝试在后台直接启动播放服务（不精确闹钟不享有前台服务启动豁免）。设置子页 MUST 常显授权状态并提供跳转 `ACTION_REQUEST_SCHEDULE_EXACT_ALARM` 的入口。
+
+#### Scenario: 未授权时到点只出通知
+
+- **WHEN** 计划到点且应用未持有精确闹钟权限
+- **THEN** App 发出一条"该听书了"通知，不自动出声；点击通知后开始播放
+
+#### Scenario: 用户完成授权后立即生效
+
+- **WHEN** 用户从设置页跳转并授予"闹钟与提醒"权限后返回
+- **THEN** App 收到权限状态广播，重排为精确闹钟，计划行状态更新为"精确"
+
+### Requirement: 冷启动触发播放（不依赖 UI）
+
+`scheduled-playback` 触发链路 MUST 为 `ScheduledPlaybackReceiver → MediaPlayService.start() → PlaybackLauncher`，且 MUST NOT 依赖 `PlayerViewModel` 或任何 Activity。队列构建 MUST 与现有播放入口共用同一实现（作品读取 → `allSongs` → 进度定位 → Uri 解析 → 封面解析），不得在 Receiver 内复制一份解析逻辑。
+
+#### Scenario: 进程被杀后到点仍能播放
+
+- **WHEN** 应用进程已被系统回收，闹钟到点
+- **THEN** 服务被拉起，队列重建完成并开始播放，通知栏显示当前曲目
+
+#### Scenario: 作品已被删除
+
+- **WHEN** 计划指向的作品在到点时已不存在（条目被删/重扫消失）
+- **THEN** 不播放，发一条说明通知，并把计划标记为失效（不自动关闭 `enabled`，由用户决定）
+
+### Requirement: 到点出声策略与音频焦点
+
+到点播放 MUST 以 3 秒音量渐入到计划上限（默认 40%，且不超过当前媒体音量），播放通知 MUST 带"停止"动作。App MUST 响应音频焦点变化：`AUDIOFOCUS_LOSS` / `AUDIOFOCUS_LOSS_TRANSIENT` → 暂停；`AUDIOFOCUS_GAIN` → 不自动恢复播放。焦点申请失败时 MUST NOT 强行出声。
+
+#### Scenario: 通话中到点不叠音
+
+- **WHEN** 计划到点时设备正在通话，音频焦点申请失败
+- **THEN** 不播放，发出提示通知，不改动计划
+
+#### Scenario: 渐入生效
+
+- **WHEN** 计划到点且焦点申请成功
+- **THEN** 音量在 3 秒内从 0 渐入至上限值，通知同时可一键停止
+
+### Requirement: 定时关闭计时器归属播放层
+
+两套定时关闭（一次性 N 分钟 / 播完本章、全局每次播放重置）MUST 在播放层（`PlaybackController.sleepTimer`，与 ExoPlayer 同生命周期）计时，剩余时间 MUST 按 `elapsedRealtime` 计算，MUST NOT 依赖 `viewModelScope` 存活。UI 读取路径 MUST 与迁移前一致（详情页弹窗选中态、设置页当前分钟数），选项与语义不得变化。
+
+#### Scenario: 退出界面后计时器仍生效
+
+- **WHEN** 用户设定一次性定时关闭后按返回键退出 Activity，播放继续
+- **THEN** 到点仍暂停播放，与应用界面是否存活无关
+
+#### Scenario: 深睡后剩余时间正确
+
+- **WHEN** 设定 30 分钟后设备进入 Doze 深度休眠 20 分钟
+- **THEN** 恢复后剩余时间按实际流逝计算，不得因 `delay` 挂起而整体延后
+
+### Requirement: 设置页入口与信息架构
+
+设置主页 MUST 新增独立"定时播放"入口（图标 + 文字 + 右箭头），MUST NOT 在主页放置开关；子页 MUST 保持"返回箭头 + 标题（titleMedium）+ 说明 + 配置项"结构，与缓存子页一致。现有"定时关闭"子页结构 MUST NOT 改动。
+
+#### Scenario: 入口与子页
+
+- **WHEN** 用户进入设置主页并点击"定时播放"
+- **THEN** 打开子页，显示开关、时间选择、作品选择、起始方式、音量上限、授权状态行
