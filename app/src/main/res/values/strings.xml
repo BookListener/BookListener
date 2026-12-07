@@ -193,6 +193,10 @@
     <string name="settings_scheduled_title">Scheduled playback</string>
     <string name="settings_scheduled_desc">At the set time the chosen work starts playing. Exact alarms need the "Alarms &amp; reminders" permission; without it the reminder can be delayed by up to 15 minutes.</string>
     <string name="scheduled_enable">Enable</string>
+    <string name="scheduled_enable_locked">Select a work before enabling</string>
+    <string name="scheduled_time_picker_title">Set time</string>
+    <string name="common_cancel">Cancel</string>
+    <string name="common_confirm">OK</string>
     <string name="scheduled_time">Time</string>
     <string name="scheduled_work">Work</string>
     <string name="scheduled_work_none">Not selected</string>

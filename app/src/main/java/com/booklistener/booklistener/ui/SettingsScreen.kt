@@ -8,7 +8,24 @@ import com.booklistener.R
 import com.booklistener.ui.icons.AppIcons
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.window.Dialog
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.material3.Surface
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -596,6 +613,7 @@ private fun ScheduledPlaybackScreen(viewModel: PlayerViewModel, onBack: () -> Un
     val notificationsOn by viewModel.notificationsEnabled.collectAsStateWithLifecycle()
     val nextAt by viewModel.scheduledNextAt.collectAsStateWithLifecycle()
     var pickingWork by remember { mutableStateOf(false) }
+    var showTimePicker by remember { mutableStateOf(false) }
 
     // 从系统设置返回（授权闹钟/通知）时刷新状态
     val owner = androidx.compose.ui.platform.LocalLifecycleOwner.current
@@ -609,7 +627,7 @@ private fun ScheduledPlaybackScreen(viewModel: PlayerViewModel, onBack: () -> Un
 
     if (pickingWork) {
         BackHandler(onBack = { pickingWork = false })
-        Column(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.fillMaxSize()) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -627,6 +645,13 @@ private fun ScheduledPlaybackScreen(viewModel: PlayerViewModel, onBack: () -> Un
                     modifier = Modifier.padding(start = 4.dp)
                 )
             }
+            // 作品列表可滚动（作品多时不再被裁掉）
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState())
+                    .padding(bottom = 96.dp)
+            ) {
             SettingsContentCard {
                 Column(modifier = Modifier.padding(top = 4.dp)) {
                     if (works.isEmpty()) {
@@ -662,11 +687,17 @@ private fun ScheduledPlaybackScreen(viewModel: PlayerViewModel, onBack: () -> Un
                     }
                 }
             }
+            }
         }
         return
     }
 
-    Column(modifier = Modifier.fillMaxWidth()) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(bottom = 96.dp)
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -694,31 +725,59 @@ private fun ScheduledPlaybackScreen(viewModel: PlayerViewModel, onBack: () -> Un
         // ---- 启用 / 时间 / 授权 / 下次触发 ----
         SettingsContentCard {
             Column(modifier = Modifier.padding(vertical = 4.dp)) {
-                Row(modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = stringResource(R.string.scheduled_enable),
-                        style = MaterialTheme.typography.bodyLarge,
-                        modifier = Modifier.weight(1f)
-                    )
+                val canEnable = plan.workId != null
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(enabled = !canEnable) { pickingWork = true }
+                        .padding(vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.scheduled_enable),
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = if (canEnable) MaterialTheme.colorScheme.onSurface
+                            else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        // 前置条件：未选作品不可启用（点整行直接去选）
+                        if (!canEnable) {
+                            Text(
+                                text = stringResource(R.string.scheduled_enable_locked),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                     Switch(
                         checked = plan.enabled,
+                        enabled = canEnable,
                         onCheckedChange = { viewModel.setScheduledEnabled(it) }
                     )
                 }
                 HorizontalDivider()
-                Row(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showTimePicker = true }
+                        .padding(vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Text(
                         text = stringResource(R.string.scheduled_time),
                         style = MaterialTheme.typography.bodyLarge,
                         modifier = Modifier.weight(1f)
                     )
-                    TextButton(onClick = { shiftTime(viewModel, plan.hour, plan.minute, -5) }) { Text("−5") }
                     Text(
                         text = plan.timeLabel(),
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.primary
                     )
-                    TextButton(onClick = { shiftTime(viewModel, plan.hour, plan.minute, 5) }) { Text("+5") }
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                        contentDescription = null,
+                        modifier = Modifier.padding(start = 4.dp)
+                    )
                 }
                 HorizontalDivider()
                 Row(
@@ -887,10 +946,131 @@ private fun ScheduledPlaybackScreen(viewModel: PlayerViewModel, onBack: () -> Un
             }
         }
     }
+
+    if (showTimePicker) {
+        TimeWheelDialog(
+            hour = plan.hour,
+            minute = plan.minute,
+            onDismiss = { showTimePicker = false },
+            onConfirm = { h, m ->
+                viewModel.setScheduledTime(h, m)
+                showTimePicker = false
+            }
+        )
+    }
 }
 
-/** 时间步进：±5 分钟，跨日回绕 */
-private fun shiftTime(viewModel: PlayerViewModel, hour: Int, minute: Int, delta: Int) {
-    val total = ((hour * 60 + minute + delta) % 1440 + 1440) % 1440
-    viewModel.setScheduledTime(total / 60, total % 60)
+private val WHEEL_ITEM_HEIGHT = 40.dp
+
+/**
+ * 时间选择弹窗（v2.2.26 增强）：小时 / 分钟两个转盘，中间横带标出选中行。
+ * 用 LazyColumn + snapFling 实现（不引入 NumberPicker：其文字色跟随系统主题，
+ * 深色模式下会与自定义主题冲突）。
+ */
+@Composable
+private fun TimeWheelDialog(
+    hour: Int,
+    minute: Int,
+    onDismiss: () -> Unit,
+    onConfirm: (Int, Int) -> Unit
+) {
+    var h by remember { mutableStateOf(hour) }
+    var m by remember { mutableStateOf(minute) }
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = MaterialTheme.shapes.large,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh
+        ) {
+            Column(modifier = Modifier.padding(20.dp)) {
+                Text(
+                    text = stringResource(R.string.scheduled_time_picker_title),
+                    style = MaterialTheme.typography.titleMedium
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                Box(contentAlignment = Alignment.Center) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(WHEEL_ITEM_HEIGHT)
+                            .background(
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                shape = MaterialTheme.shapes.small
+                            )
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        WheelColumn(
+                            values = (0..23).toList(),
+                            selected = h,
+                            onSelected = { h = it },
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = ":",
+                            style = MaterialTheme.typography.titleLarge,
+                            modifier = Modifier.padding(horizontal = 8.dp)
+                        )
+                        WheelColumn(
+                            values = (0..59).toList(),
+                            selected = m,
+                            onSelected = { m = it },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) }
+                    TextButton(onClick = { onConfirm(h, m) }) { Text(stringResource(R.string.common_confirm)) }
+                }
+            }
+        }
+    }
+}
+
+/** 单列转盘：上下留白 2 行使首尾也能滚到中线；滚动停止后取中线项回调 */
+@Composable
+private fun WheelColumn(
+    values: List<Int>,
+    selected: Int,
+    onSelected: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val initial = values.indexOf(selected).coerceAtLeast(0)
+    val state = rememberLazyListState(initialFirstVisibleItemIndex = initial)
+    val fling = rememberSnapFlingBehavior(lazyListState = state)
+    val itemHeightPx = with(LocalDensity.current) { WHEEL_ITEM_HEIGHT.toPx() }
+
+    LaunchedEffect(state) {
+        snapshotFlow { state.isScrollInProgress }.collect { scrolling ->
+            if (!scrolling) {
+                val extra = if (state.firstVisibleItemScrollOffset > itemHeightPx / 2) 1 else 0
+                val idx = (state.firstVisibleItemIndex + extra).coerceIn(0, values.lastIndex)
+                if (values[idx] != selected) onSelected(values[idx])
+            }
+        }
+    }
+
+    LazyColumn(
+        state = state,
+        flingBehavior = fling,
+        modifier = modifier.height(WHEEL_ITEM_HEIGHT * 5),
+        contentPadding = PaddingValues(vertical = WHEEL_ITEM_HEIGHT * 2),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        items(values.size) { i ->
+            Box(
+                modifier = Modifier.fillMaxWidth().height(WHEEL_ITEM_HEIGHT),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "%02d".format(values[i]),
+                    style = MaterialTheme.typography.titleLarge,
+                    color = if (values[i] == selected) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
 }

@@ -193,6 +193,10 @@
     <string name="settings_scheduled_title">定时播放</string>
     <string name="settings_scheduled_desc">到设定时间自动开始播放所选作品。精确到点需授予「闹钟与提醒」权限；未授权时提醒可能延后至多 15 分钟。</string>
     <string name="scheduled_enable">启用</string>
+    <string name="scheduled_enable_locked">选择作品后才能启用</string>
+    <string name="scheduled_time_picker_title">选择时间</string>
+    <string name="common_cancel">取消</string>
+    <string name="common_confirm">确定</string>
     <string name="scheduled_time">时间</string>
     <string name="scheduled_work">作品</string>
     <string name="scheduled_work_none">未选择</string>
