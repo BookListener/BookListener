@@ -220,4 +220,14 @@
     <string name="scheduled_ready_text">Tap to start scheduled playback</string>
     <string name="scheduled_invalid_title">Scheduled playback skipped</string>
     <string name="scheduled_invalid_text">The selected work is no longer available</string>
+    <string name="scheduled_test_now">Test now</string>
+    <string name="scheduled_test_now_desc">Play once with current settings to verify the chain</string>
+    <string name="scheduled_last_run">Last trigger</string>
+    <string name="scheduled_last_none">No record yet</string>
+    <string name="scheduled_last_ok">Started playing</string>
+    <string name="scheduled_last_missed">Missed the time window, not replayed</string>
+    <string name="scheduled_last_no_exact">No exact-alarm permission, notification only</string>
+    <string name="scheduled_last_fgs">System blocked background start, notification sent</string>
+    <string name="scheduled_last_failed">Failed</string>
+    <string name="scheduled_next_tomorrow_hint">Todays time has passed, next trigger is tomorrow</string>
 </resources>

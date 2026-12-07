@@ -47,6 +47,7 @@ import com.booklistener.player.PlaybackController
 import com.booklistener.player.PlaybackState
 import com.booklistener.player.ScheduledPlaybackScheduler
 import com.booklistener.player.SleepTimerExpiry
+import com.booklistener.core.ScheduledPlaybackLastRun
 import com.booklistener.core.ScheduledPlaybackPlan
 import com.booklistener.core.ScheduledPlaybackPlanStore
 import com.booklistener.core.ScheduledPlaybackTime
@@ -393,14 +394,40 @@ class PlayerViewModel @JvmOverloads constructor(
     private val _scheduledWorks = MutableStateFlow<List<AlbumSummary>>(emptyList())
     val scheduledWorks: StateFlow<List<AlbumSummary>> = _scheduledWorks.asStateFlow()
 
+    /** 上次触发结果：子页据此证明"闹钟到底有没有到点、到点后成没成" */
+    private val _scheduledLastRun = MutableStateFlow(scheduledStore.lastRun())
+    val scheduledLastRun: StateFlow<ScheduledPlaybackLastRun?> = _scheduledLastRun.asStateFlow()
+
     /** 进入子页时刷新：授权状态、通知开关、计划、下次触发、可选作品 */
     fun refreshScheduledState() {
         _exactAlarmGranted.value = ScheduledPlaybackScheduler.canScheduleExact(getApplication())
         _notificationsEnabled.value =
             androidx.core.app.NotificationManagerCompat.from(getApplication()).areNotificationsEnabled()
         _scheduledPlan.value = scheduledStore.load()
+        _scheduledLastRun.value = scheduledStore.lastRun()
         publishNextTrigger()
         loadScheduledWorks()
+    }
+
+    /**
+     * 立即试听：走与到点完全相同的链路（Receiver → PlaybackLauncher → 前台服务 → 渐入），
+     * 只是不等闹钟。用于验证"链路通不通"，把系统层面和代码层面的问题区分开。
+     */
+    fun testScheduledNow() {
+        if (_scheduledPlan.value.workId == null) {
+            _eventMsg.value = getString(MessageCatalog.MSG_SCHEDULED_NEED_WORK)
+            return
+        }
+        val app = getApplication<Application>()
+        app.sendBroadcast(
+            android.content.Intent(app, com.booklistener.player.ScheduledPlaybackReceiver::class.java)
+                .setAction(ScheduledPlaybackScheduler.ACTION_START_NOW)
+                .putExtra(ScheduledPlaybackScheduler.EXTRA_FORCE, true)
+        )
+        viewModelScope.launch {
+            kotlinx.coroutines.delay(1500)
+            _scheduledLastRun.value = scheduledStore.lastRun()
+        }
     }
 
     fun loadScheduledWorks() {

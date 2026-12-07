@@ -22,6 +22,8 @@ object ScheduledPlaybackScheduler {
     const val ACTION_FIRE = "com.booklistener.action.SCHEDULED_FIRE"
     const val ACTION_START_NOW = "com.booklistener.action.SCHEDULED_START_NOW"
     const val EXTRA_TRIGGER_AT = "trigger_at"
+    /** 「立即试听」用：忽略 enabled，仅校验是否有目标作品 */
+    const val EXTRA_FORCE = "force"
 
     private const val REQ_FIRE = 7321
 

@@ -34,6 +34,13 @@ data class ScheduledPlaybackPlan(
     )
 }
 
+/** 上一次触发的结果：时间 + 成败 + 失败原因（用于子页展示，避免"点了没动静"无从排查） */
+data class ScheduledPlaybackLastRun(
+    val atMs: Long,
+    val ok: Boolean,
+    val reason: String? = null
+)
+
 /** 计划持久化：单条计划，prefs 足够（不新增表；续播进度复用 work_progress） */
 class ScheduledPlaybackPlanStore(context: Context) {
 
@@ -68,6 +75,25 @@ class ScheduledPlaybackPlanStore(context: Context) {
             .commit()
     }
 
+    /** 记录一次触发结果（成功/失败原因），子页「上次触发」据此展示 */
+    fun recordLastRun(atMs: Long, ok: Boolean, reason: String?) {
+        prefs.edit()
+            .putLong(KEY_LAST_AT, atMs)
+            .putBoolean(KEY_LAST_OK, ok)
+            .putString(KEY_LAST_REASON, reason)
+            .commit()
+    }
+
+    fun lastRun(): ScheduledPlaybackLastRun? {
+        val at = prefs.getLong(KEY_LAST_AT, 0L)
+        if (at <= 0L) return null
+        return ScheduledPlaybackLastRun(
+            atMs = at,
+            ok = prefs.getBoolean(KEY_LAST_OK, false),
+            reason = prefs.getString(KEY_LAST_REASON, null)
+        )
+    }
+
     companion object {
         const val KEY_ENABLED = "scheduled_playback_enabled"
         const val KEY_HOUR = "scheduled_playback_hour"
@@ -77,6 +103,9 @@ class ScheduledPlaybackPlanStore(context: Context) {
         const val KEY_FADE = "scheduled_playback_fade_seconds"
         const val KEY_VOLUME_CAP = "scheduled_playback_volume_cap"
         const val KEY_INVALID = "scheduled_playback_invalid"
+        const val KEY_LAST_AT = "scheduled_playback_last_at"
+        const val KEY_LAST_OK = "scheduled_playback_last_ok"
+        const val KEY_LAST_REASON = "scheduled_playback_last_reason"
     }
 }
 

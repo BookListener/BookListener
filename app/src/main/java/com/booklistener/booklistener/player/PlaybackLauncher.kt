@@ -6,6 +6,8 @@ import com.booklistener.core.AudioItem
 import com.booklistener.core.ScheduledPlaybackPlan
 import com.booklistener.data.MediaRepository
 import com.booklistener.db.AppDatabase
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * 播放启动器（spec: scheduled-playback，v2.2.26）。
@@ -48,15 +50,26 @@ object PlaybackLauncher {
             .getOrElse { return Result.failure(it) }
 
         val playable = resolveAll(repo, planQueue.items, planQueue.coverUri)
-        MediaPlayService.start(context)
-        PlaybackController.startScheduledQueue(
-            items = playable,
-            startIndex = planQueue.startIndex,
-            startPositionMs = planQueue.startPositionMs,
-            ownerId = planQueue.ownerId,
-            fadeInSeconds = plan.fadeInSeconds,
-            volumeCapPercent = plan.volumeCapPercent
-        )
-        return Result.success(Unit)
+        // v2.2.28：前台服务必须在这里起（后台启动权限由精确闹钟豁免），失败按失败上报，
+        // 不能静默吞掉——否则用户只会看到"到点没反应"。
+        runCatching { MediaPlayService.start(context) }
+            .onFailure { AppLog.e("start MediaPlayService failed", it) }
+            .getOrElse { return Result.failure(it) }
+        // 关键：ExoPlayer 只在 application 线程可访问，而本函数跑在 IO 协程里。
+        // 服务可能已在 start() 后立刻完成 onCreate（player 已 attach），此刻直接调
+        // PlaybackController 会抛 "Player is accessed on the wrong thread"，
+        // 于是到点静默失败。统一切主线程执行入队/起播。
+        return withContext(Dispatchers.Main) {
+            runCatching {
+                PlaybackController.startScheduledQueue(
+                    items = playable,
+                    startIndex = planQueue.startIndex,
+                    startPositionMs = planQueue.startPositionMs,
+                    ownerId = planQueue.ownerId,
+                    fadeInSeconds = plan.fadeInSeconds,
+                    volumeCapPercent = plan.volumeCapPercent
+                )
+            }.onFailure { AppLog.e("startScheduledQueue failed", it) }
+        }
     }
 }

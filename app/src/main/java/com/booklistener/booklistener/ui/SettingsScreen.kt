@@ -612,6 +612,7 @@ private fun ScheduledPlaybackScreen(viewModel: PlayerViewModel, onBack: () -> Un
     val granted by viewModel.exactAlarmGranted.collectAsStateWithLifecycle()
     val notificationsOn by viewModel.notificationsEnabled.collectAsStateWithLifecycle()
     val nextAt by viewModel.scheduledNextAt.collectAsStateWithLifecycle()
+    val lastRun by viewModel.scheduledLastRun.collectAsStateWithLifecycle()
     var pickingWork by remember { mutableStateOf(false) }
     var showTimePicker by remember { mutableStateOf(false) }
 
@@ -823,13 +824,85 @@ private fun ScheduledPlaybackScreen(viewModel: PlayerViewModel, onBack: () -> Un
                     java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.getDefault())
                         .format(java.util.Date(it))
                 }
-                Text(
-                    text = if (nextText != null) stringResource(R.string.scheduled_next, nextText)
-                    else stringResource(R.string.scheduled_no_next),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(vertical = 12.dp)
-                )
+                Column(modifier = Modifier.padding(vertical = 12.dp)) {
+                    Text(
+                        text = if (nextText != null) stringResource(R.string.scheduled_next, nextText)
+                        else stringResource(R.string.scheduled_no_next),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    // 「到点没响」最常见的原因其实是：设的时刻今天已经过了，第一次要到明天
+                    if (nextAt != null && !isToday(nextAt!!)) {
+                        Text(
+                            text = stringResource(R.string.scheduled_next_tomorrow_hint),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            }
+        }
+
+        // ---- 触发诊断：立即试听 + 上次触发结果 ----
+        SettingsContentCard {
+            Column {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { viewModel.testScheduledNow() }
+                        .padding(vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.scheduled_test_now),
+                            style = MaterialTheme.typography.bodyLarge
+                        )
+                        Text(
+                            text = stringResource(R.string.scheduled_test_now_desc),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                        contentDescription = null
+                    )
+                }
+                HorizontalDivider()
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = stringResource(R.string.scheduled_last_run),
+                        style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(
+                            text = lastRun?.let {
+                                java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.getDefault())
+                                    .format(java.util.Date(it.atMs))
+                            } ?: stringResource(R.string.scheduled_last_none),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = when {
+                                lastRun == null -> ""
+                                lastRun!!.ok -> stringResource(R.string.scheduled_last_ok)
+                                lastRun!!.reason == "missed" -> stringResource(R.string.scheduled_last_missed)
+                                lastRun!!.reason == "no_exact" -> stringResource(R.string.scheduled_last_no_exact)
+                                lastRun!!.reason == "fgs_denied" -> stringResource(R.string.scheduled_last_fgs)
+                                else -> stringResource(R.string.scheduled_last_failed)
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (lastRun?.ok == true) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
             }
         }
 
@@ -1073,4 +1146,12 @@ private fun WheelColumn(
             }
         }
     }
+}
+
+/** 触发时刻是否落在今天（用于提示"今天已过、明天才响"） */
+private fun isToday(ms: Long): Boolean {
+    val a = java.util.Calendar.getInstance().apply { timeInMillis = ms }
+    val b = java.util.Calendar.getInstance().apply { timeInMillis = System.currentTimeMillis() }
+    return a.get(java.util.Calendar.YEAR) == b.get(java.util.Calendar.YEAR) &&
+        a.get(java.util.Calendar.DAY_OF_YEAR) == b.get(java.util.Calendar.DAY_OF_YEAR)
 }

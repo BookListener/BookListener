@@ -220,4 +220,14 @@
     <string name="scheduled_ready_text">点按开始定时播放</string>
     <string name="scheduled_invalid_title">定时播放未执行</string>
     <string name="scheduled_invalid_text">所选作品已不存在</string>
+    <string name="scheduled_test_now">立即试听</string>
+    <string name="scheduled_test_now_desc">按当前设置直接播一次，验证整条链路</string>
+    <string name="scheduled_last_run">上次触发</string>
+    <string name="scheduled_last_none">暂无记录</string>
+    <string name="scheduled_last_ok">已开始播放</string>
+    <string name="scheduled_last_missed">已错过时间窗，未补播</string>
+    <string name="scheduled_last_no_exact">未授权精确闹钟，仅发提醒</string>
+    <string name="scheduled_last_fgs">系统拦截后台起播，已发提醒</string>
+    <string name="scheduled_last_failed">触发失败</string>
+    <string name="scheduled_next_tomorrow_hint">今天该时刻已过，将在明天触发</string>
 </resources>

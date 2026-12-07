@@ -112,6 +112,13 @@ App MUST 使用 `AlarmManager.setAlarmClock` 写入每日计划，并在写入�
 - **WHEN** 可选本地作品数量超出屏幕高度
 - **THEN** 作品选择页可纵向滚动查看并选中任意作品
 
+#### Scenario: 到点必须真正出声，失败必须可见
+
+- **WHEN** 精确闹钟到点
+- **THEN** 起播必须在 application 线程执行（ExoPlayer 线程约束），失败不得只写日志
+- **AND** 每次触发的时刻与结果（成功 / missed / no_exact / fgs_denied / failed）落盘，供子页「上次触发」展示
+- **AND** 子页提供「立即试听」，复用同一条链路做链路验证
+
 #### Scenario: 时间用转盘选择
 
 - **WHEN** 用户点击时间行

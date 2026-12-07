@@ -392,6 +392,11 @@ v2.1.9 已删除 `enterFolderWithRecord`（条目级队列 ownerId=entryId）—
 - 重排：`BOOT_COMPLETED` / `MY_PACKAGE_REPLACED` / `TIME_SET` / `TIMEZONE_CHANGED` / `ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED` **只重排、不播放**（targetSdk 35+ 起 BOOT_COMPLETED 禁止启动 mediaPlayback 前台服务，按更强约束写避免升级 targetSdk 时反噬）。
 - 错过：晚于计划 10 分钟以上即放弃，仅留一条提示通知（"错过不补播"）。
 
+### 1b. 触发链的三个必守约束（v2.2.28 修复）
+- **线程**：ExoPlayer 只在 application 线程可访问。`MediaPlayService.start()` 返回后服务可能已同步完成 `onCreate`（`player` 已 attach），此时在 IO 协程里直接调 `PlaybackController.startScheduledQueue` 会抛 `Player is accessed on the wrong thread` → 到点静默失败。因此 `PlaybackLauncher` 必须在 `withContext(Dispatchers.Main)` 里入队起播；服务未就绪时由 `pendingQueue` 暂存在 main 上补应用。
+- **启动失败不得静默**：`MediaPlayService.start` 与 `startScheduledQueue` 都要捕获并上报（`ForegroundServiceStartNotAllowedException` 单独识别 → 发"点击开始播放"通知）。
+- **触发结果落盘**：每次触发把 `(时刻, 成功/失败码)` 写入 `player_prefs`（`scheduled_playback_last_*`），失败码 `missed / no_exact / fgs_denied / failed`。子页展示「上次触发」，把"没到点""到点失败""被系统拦"三种情况区分开——此前失败只进 logcat，用户只看到"闹钟没响"。
+
 ### 2. 到点出声
 - 3 秒音量渐入到计划上限（默认 40%，`player.volume` 倍率，天然不超过当前媒体音量），播放通知带"停止"。
 - 音频焦点：`MediaPlayService` 的焦点监听器从"空实现"改为真实响应——`LOSS` / `LOSS_TRANSIENT` → 暂停，`GAIN` 不自动恢复（恢复由用户手动）。无人值守出声时若不响应焦点，会与通话/其他播放器叠音。
@@ -407,3 +412,5 @@ v2.1.9 已删除 `enterFolderWithRecord`（条目级队列 ownerId=entryId）—
 - 子页与作品选择页均可纵向滚动（作品多时不被裁切；内容高度超出屏幕时必须能上滑）。
 - **启用前置条件**：未选作品时开关置为不可用，同行显示"选择作品后才能启用"，点整行进入作品选择——不允许出现"点了没反应"。
 - **时间选择**：点击时间行弹出小时/分钟双转盘（`LazyColumn` + snapFling 实现，不用 `NumberPicker`——其文字色跟随系统主题，深色模式下与自定义主题冲突）；取消不落库。
+- **触发诊断**：子页提供「立即试听」——走与到点完全相同的链路（`ACTION_START_NOW` → Launcher → 前台服务 → 渐入，带 `EXTRA_FORCE` 忽略 enabled），用于把"系统没叫醒"和"代码没播起来"分开；旁边显示「上次触发」的时刻与结果。
+- **"明天才响"必须提示**：`nextTriggerAt` 在今天该时刻已过时取明天；子页在此情况下红字提示"今天该时刻已过，将在明天触发"，避免用户以为闹钟失效。

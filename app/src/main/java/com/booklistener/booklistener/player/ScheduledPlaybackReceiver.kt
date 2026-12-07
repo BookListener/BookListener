@@ -47,10 +47,11 @@ class ScheduledPlaybackReceiver : BroadcastReceiver() {
             }
 
             ScheduledPlaybackScheduler.ACTION_START_NOW -> {
+                val force = intent.getBooleanExtra(ScheduledPlaybackScheduler.EXTRA_FORCE, false)
                 val pending = goAsync()
                 CoroutineScope(Dispatchers.IO).launch {
                     try {
-                        playNow(app)
+                        playNow(app, force)
                     } catch (t: Throwable) {
                         AppLog.e("scheduled start-now failed", t)
                     } finally {
@@ -75,6 +76,7 @@ class ScheduledPlaybackReceiver : BroadcastReceiver() {
 
         val now = System.currentTimeMillis()
         if (triggerAt > 0L && now - triggerAt > MISSED_GRACE_MS) {
+            store.recordLastRun(now, false, ResultCode.MISSED)
             notify(
                 context, NOTIF_ID_MISSED,
                 title = context.getString(R.string.scheduled_missed_title),
@@ -83,6 +85,7 @@ class ScheduledPlaybackReceiver : BroadcastReceiver() {
             return
         }
         if (!ScheduledPlaybackScheduler.canScheduleExact(context)) {
+            store.recordLastRun(now, false, ResultCode.NO_EXACT)
             // 不精确闹钟无前台服务启动豁免：只能请用户点一下
             notify(
                 context, NOTIF_ID_READY,
@@ -92,23 +95,62 @@ class ScheduledPlaybackReceiver : BroadcastReceiver() {
             )
             return
         }
-        val result = PlaybackLauncher.launchScheduled(context, plan)
-        if (result.isFailure) {
-            store.save(plan.copy(invalid = true))
-            notify(
-                context, NOTIF_ID_INVALID,
-                title = context.getString(R.string.scheduled_invalid_title),
-                text = context.getString(R.string.scheduled_invalid_text)
-            )
+        try {
+            PlaybackLauncher.launchScheduled(context, plan).getOrThrow()
+            // 成功只记一笔，不额外发通知（前台服务自己会出媒体通知）
+            AppLog.d("scheduled playback started")
+            store.recordLastRun(now, true, null)
+            if (plan.invalid) store.save(plan.copy(invalid = false))
+        } catch (t: Throwable) {
+            AppLog.e("scheduled playback failed", t)
+            val fgsBlocked = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                t is android.app.ForegroundServiceStartNotAllowedException
+            val code = if (fgsBlocked) {
+                ResultCode.FGS_DENIED
+            } else {
+                ResultCode.FAILED
+            }
+            store.recordLastRun(now, false, code)
+            if (code == ResultCode.FGS_DENIED) {
+                // 系统拦了后台起服务：给一次"点击开始播放"的机会（前台点击不受限制）
+                notify(
+                    context, NOTIF_ID_READY,
+                    title = context.getString(R.string.scheduled_ready_title),
+                    text = context.getString(R.string.scheduled_ready_text),
+                    tapAction = ScheduledPlaybackScheduler.ACTION_START_NOW
+                )
+            } else {
+                store.save(plan.copy(invalid = true))
+                notify(
+                    context, NOTIF_ID_INVALID,
+                    title = context.getString(R.string.scheduled_invalid_title),
+                    text = context.getString(R.string.scheduled_invalid_text)
+                )
+            }
         }
     }
 
-    private suspend fun playNow(context: Context) {
+    /** 触发失败原因码（写进 prefs，子页「上次触发」展示成人话） */
+    object ResultCode {
+        const val MISSED = "missed"
+        const val NO_EXACT = "no_exact"
+        const val FGS_DENIED = "fgs_denied"
+        const val FAILED = "failed"
+    }
+
+    private suspend fun playNow(context: Context, force: Boolean = false) {
         val store = ScheduledPlaybackPlanStore(context)
         val plan = store.load()
-        if (!plan.enabled || plan.workId == null) return
-        val result = PlaybackLauncher.launchScheduled(context, plan)
-        if (result.isFailure) {
+        if (plan.workId == null) return
+        if (!plan.enabled && !force) return
+        val now = System.currentTimeMillis()
+        try {
+            PlaybackLauncher.launchScheduled(context, plan).getOrThrow()
+            store.recordLastRun(now, true, null)
+            if (plan.invalid) store.save(plan.copy(invalid = false))
+        } catch (t: Throwable) {
+            AppLog.e("scheduled start-now failed", t)
+            store.recordLastRun(now, false, ResultCode.FAILED)
             store.save(plan.copy(invalid = true))
             notify(
                 context, NOTIF_ID_INVALID,
