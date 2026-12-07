@@ -414,3 +414,11 @@ v2.1.9 已删除 `enterFolderWithRecord`（条目级队列 ownerId=entryId）—
 - **时间选择**：点击时间行弹出小时/分钟双转盘（`LazyColumn` + snapFling 实现，不用 `NumberPicker`——其文字色跟随系统主题，深色模式下与自定义主题冲突）；取消不落库。
 - **触发诊断**：子页提供「立即试听」——走与到点完全相同的链路（`ACTION_START_NOW` → Launcher → 前台服务 → 渐入，带 `EXTRA_FORCE` 忽略 enabled），用于把"系统没叫醒"和"代码没播起来"分开；旁边显示「上次触发」的时刻与结果。
 - **"明天才响"必须提示**：`nextTriggerAt` 在今天该时刻已过时取明天；子页在此情况下红字提示"今天该时刻已过，将在明天触发"，避免用户以为闹钟失效。
+
+### 5. 多条闹钟（v2.2.29）
+- **数据**：`ScheduledAlarm(id, enabled, hour, minute, workId, startMode, fadeInSeconds, volumeCapPercent, invalid)`，`ScheduledAlarmStore` 以 JSON 存 `player_prefs`（键 `scheduled_alarms_v2`）。不用 Room：闹钟是低频小对象，且 Receiver 冷启动读取要走最轻路径（Room 首启要迁移校验）。
+- **id 不复用**：`newId()` 单调递增，删除后不复用——`PendingIntent` 按 requestCode 判等，复用 id 会让旧闹钟的待发意图命中新闹钟。
+- **调度隔离**：`requestCode = 7300 + id`，广播带 `EXTRA_ALARM_ID`；到点只重排本条，`rescheduleAll()` 只用于开机/升级/改时间。
+- **页面拆分**：`定时播放` = 管理页（清单 + 「添加闹钟」+ 授权/下次/上次触发）；单条配置全在编辑页（时间转盘、作品、启用、起始方式、音量、立即试听、删除）。**删除只放编辑页**——列表行点击已经用来进编辑，再叠滑动手势只会误删。
+- **迁移**：`scheduled_playback_*` 旧键在首次读取时转成第一条闹钟，迁移后立即写回列表；旧键保留（回滚安全）。
+- **已知限制**：两条闹钟撞同一分钟时会先后起播，后者覆盖前者（ExoPlayer 单例）；未做排队合并。

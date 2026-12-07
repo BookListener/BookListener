@@ -11,7 +11,7 @@ import androidx.core.app.NotificationCompat
 import com.booklistener.MainActivity
 import com.booklistener.R
 import com.booklistener.core.AppLog
-import com.booklistener.core.ScheduledPlaybackPlanStore
+import com.booklistener.core.ScheduledAlarmStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -25,6 +25,8 @@ import kotlinx.coroutines.launch
  *
  * 开机、应用升级、改时间只重排，不播放——targetSdk 35+ 起 BOOT_COMPLETED 禁止启动
  * mediaPlayback 前台服务，按更强约束写才不会被未来的 targetSdk 升级反噬。
+ *
+ * v2.2.29：多条闹钟。到点后按 `EXTRA_ALARM_ID` 精确定位；只重排这一条，其余不动。
  */
 class ScheduledPlaybackReceiver : BroadcastReceiver() {
 
@@ -33,54 +35,51 @@ class ScheduledPlaybackReceiver : BroadcastReceiver() {
         val app = context.applicationContext
         when (action) {
             ScheduledPlaybackScheduler.ACTION_FIRE -> {
+                val alarmId = intent.getLongExtra(ScheduledPlaybackScheduler.EXTRA_ALARM_ID, 0L)
                 val triggerAt = intent.getLongExtra(ScheduledPlaybackScheduler.EXTRA_TRIGGER_AT, 0L)
-                val pending = goAsync()
-                CoroutineScope(Dispatchers.IO).launch {
-                    try {
-                        handleFire(app, triggerAt)
-                    } catch (t: Throwable) {
-                        AppLog.e("scheduled fire failed", t)
-                    } finally {
-                        pending.finish()
-                    }
-                }
+                goAsyncWith(app) { handleFire(app, alarmId, triggerAt) }
             }
 
             ScheduledPlaybackScheduler.ACTION_START_NOW -> {
+                val alarmId = intent.getLongExtra(ScheduledPlaybackScheduler.EXTRA_ALARM_ID, 0L)
                 val force = intent.getBooleanExtra(ScheduledPlaybackScheduler.EXTRA_FORCE, false)
-                val pending = goAsync()
-                CoroutineScope(Dispatchers.IO).launch {
-                    try {
-                        playNow(app, force)
-                    } catch (t: Throwable) {
-                        AppLog.e("scheduled start-now failed", t)
-                    } finally {
-                        pending.finish()
-                    }
-                }
+                goAsyncWith(app) { playNow(app, alarmId, force) }
             }
 
-            else -> reschedule(app)
+            else -> goAsyncWith(app) { ScheduledPlaybackScheduler.rescheduleAll(app) }
         }
     }
 
-    private suspend fun handleFire(context: Context, triggerAt: Long) {
-        val store = ScheduledPlaybackPlanStore(context)
-        val plan = store.load()
-        if (!plan.enabled || plan.workId == null) {
-            ScheduledPlaybackScheduler.cancel(context)
+    private fun goAsyncWith(context: Context, block: suspend () -> Unit) {
+        val pending = goAsync()
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                block()
+            } catch (t: Throwable) {
+                AppLog.e("scheduled receiver failed", t)
+            } finally {
+                pending.finish()
+            }
+        }
+    }
+
+    private suspend fun handleFire(context: Context, alarmId: Long, triggerAt: Long) {
+        val store = ScheduledAlarmStore(context)
+        val alarm = store.find(alarmId) ?: return
+        if (!alarm.enabled || alarm.workId == null) {
+            ScheduledPlaybackScheduler.cancel(context, alarmId)
             return
         }
-        // 先把下一次排上，避免本次异常导致链条断掉
-        ScheduledPlaybackScheduler.schedule(context, plan)
+        // 先把这一条的下一次排上，避免本次异常导致链条断掉
+        ScheduledPlaybackScheduler.schedule(context, alarm)
 
         val now = System.currentTimeMillis()
         if (triggerAt > 0L && now - triggerAt > MISSED_GRACE_MS) {
             store.recordLastRun(now, false, ResultCode.MISSED)
             notify(
-                context, NOTIF_ID_MISSED,
+                context, notifId(NOTIF_MISSED_BASE, alarmId),
                 title = context.getString(R.string.scheduled_missed_title),
-                text = context.getString(R.string.scheduled_missed_text, plan.timeLabel())
+                text = context.getString(R.string.scheduled_missed_text, alarm.timeLabel())
             )
             return
         }
@@ -88,41 +87,37 @@ class ScheduledPlaybackReceiver : BroadcastReceiver() {
             store.recordLastRun(now, false, ResultCode.NO_EXACT)
             // 不精确闹钟无前台服务启动豁免：只能请用户点一下
             notify(
-                context, NOTIF_ID_READY,
+                context, notifId(NOTIF_READY_BASE, alarmId),
                 title = context.getString(R.string.scheduled_ready_title),
                 text = context.getString(R.string.scheduled_ready_text),
-                tapAction = ScheduledPlaybackScheduler.ACTION_START_NOW
+                tapAlarmId = alarmId
             )
             return
         }
         try {
-            PlaybackLauncher.launchScheduled(context, plan).getOrThrow()
+            PlaybackLauncher.launchScheduled(context, alarm).getOrThrow()
             // 成功只记一笔，不额外发通知（前台服务自己会出媒体通知）
-            AppLog.d("scheduled playback started")
+            AppLog.d("scheduled playback started: alarm=$alarmId")
             store.recordLastRun(now, true, null)
-            if (plan.invalid) store.save(plan.copy(invalid = false))
+            if (alarm.invalid) store.upsert(alarm.copy(invalid = false))
         } catch (t: Throwable) {
-            AppLog.e("scheduled playback failed", t)
+            AppLog.e("scheduled playback failed: alarm=$alarmId", t)
             val fgsBlocked = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
                 t is android.app.ForegroundServiceStartNotAllowedException
-            val code = if (fgsBlocked) {
-                ResultCode.FGS_DENIED
-            } else {
-                ResultCode.FAILED
-            }
+            val code = if (fgsBlocked) ResultCode.FGS_DENIED else ResultCode.FAILED
             store.recordLastRun(now, false, code)
-            if (code == ResultCode.FGS_DENIED) {
+            if (fgsBlocked) {
                 // 系统拦了后台起服务：给一次"点击开始播放"的机会（前台点击不受限制）
                 notify(
-                    context, NOTIF_ID_READY,
+                    context, notifId(NOTIF_READY_BASE, alarmId),
                     title = context.getString(R.string.scheduled_ready_title),
                     text = context.getString(R.string.scheduled_ready_text),
-                    tapAction = ScheduledPlaybackScheduler.ACTION_START_NOW
+                    tapAlarmId = alarmId
                 )
             } else {
-                store.save(plan.copy(invalid = true))
+                store.upsert(alarm.copy(invalid = true))
                 notify(
-                    context, NOTIF_ID_INVALID,
+                    context, notifId(NOTIF_INVALID_BASE, alarmId),
                     title = context.getString(R.string.scheduled_invalid_title),
                     text = context.getString(R.string.scheduled_invalid_text)
                 )
@@ -130,47 +125,36 @@ class ScheduledPlaybackReceiver : BroadcastReceiver() {
         }
     }
 
-    /** 触发失败原因码（写进 prefs，子页「上次触发」展示成人话） */
-    object ResultCode {
-        const val MISSED = "missed"
-        const val NO_EXACT = "no_exact"
-        const val FGS_DENIED = "fgs_denied"
-        const val FAILED = "failed"
-    }
-
-    private suspend fun playNow(context: Context, force: Boolean = false) {
-        val store = ScheduledPlaybackPlanStore(context)
-        val plan = store.load()
-        if (plan.workId == null) return
-        if (!plan.enabled && !force) return
+    private suspend fun playNow(context: Context, alarmId: Long, force: Boolean) {
+        val store = ScheduledAlarmStore(context)
+        val alarm = store.find(alarmId) ?: return
+        if (alarm.workId == null) return
+        if (!alarm.enabled && !force) return
         val now = System.currentTimeMillis()
         try {
-            PlaybackLauncher.launchScheduled(context, plan).getOrThrow()
+            PlaybackLauncher.launchScheduled(context, alarm).getOrThrow()
             store.recordLastRun(now, true, null)
-            if (plan.invalid) store.save(plan.copy(invalid = false))
+            if (alarm.invalid) store.upsert(alarm.copy(invalid = false))
         } catch (t: Throwable) {
-            AppLog.e("scheduled start-now failed", t)
+            AppLog.e("scheduled start-now failed: alarm=$alarmId", t)
             store.recordLastRun(now, false, ResultCode.FAILED)
-            store.save(plan.copy(invalid = true))
+            store.upsert(alarm.copy(invalid = true))
             notify(
-                context, NOTIF_ID_INVALID,
+                context, notifId(NOTIF_INVALID_BASE, alarmId),
                 title = context.getString(R.string.scheduled_invalid_title),
                 text = context.getString(R.string.scheduled_invalid_text)
             )
         }
     }
 
-    private fun reschedule(context: Context) {
-        val plan = ScheduledPlaybackPlanStore(context).load()
-        if (plan.enabled) ScheduledPlaybackScheduler.schedule(context, plan)
-    }
+    private fun notifId(base: Int, alarmId: Long): Int = (base + alarmId.toInt())
 
     private fun notify(
         context: Context,
         id: Int,
         title: String,
         text: String,
-        tapAction: String? = null
+        tapAlarmId: Long? = null
     ) {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -182,17 +166,20 @@ class ScheduledPlaybackReceiver : BroadcastReceiver() {
                 )
             )
         }
-        val contentIntent = if (tapAction != null) {
+        val contentIntent = if (tapAlarmId != null) {
             PendingIntent.getBroadcast(
                 context,
-                REQ_NOTIF,
-                Intent(context, ScheduledPlaybackReceiver::class.java).setAction(tapAction),
+                notifId(REQ_NOTIF_BASE, tapAlarmId),
+                Intent(context, ScheduledPlaybackReceiver::class.java)
+                    .setAction(ScheduledPlaybackScheduler.ACTION_START_NOW)
+                    .putExtra(ScheduledPlaybackScheduler.EXTRA_ALARM_ID, tapAlarmId)
+                    .putExtra(ScheduledPlaybackScheduler.EXTRA_FORCE, true),
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
             )
         } else {
             PendingIntent.getActivity(
                 context,
-                REQ_NOTIF,
+                REQ_NOTIF_PLAIN,
                 Intent(context, MainActivity::class.java),
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
             )
@@ -208,12 +195,21 @@ class ScheduledPlaybackReceiver : BroadcastReceiver() {
         runCatching { nm.notify(id, n) }
     }
 
+    /** 触发失败原因码（写进 prefs，子页「上次触发」展示成人话） */
+    object ResultCode {
+        const val MISSED = "missed"
+        const val NO_EXACT = "no_exact"
+        const val FGS_DENIED = "fgs_denied"
+        const val FAILED = "failed"
+    }
+
     private companion object {
         const val CHANNEL_ID = "schedule_channel"
-        const val NOTIF_ID_READY = 2001
-        const val NOTIF_ID_MISSED = 2002
-        const val NOTIF_ID_INVALID = 2003
-        const val REQ_NOTIF = 7331
+        const val NOTIF_READY_BASE = 2000
+        const val NOTIF_MISSED_BASE = 2200
+        const val NOTIF_INVALID_BASE = 2400
+        const val REQ_NOTIF_BASE = 7600
+        const val REQ_NOTIF_PLAIN = 7331
 
         /** 晚于计划时间超过该值即视为错过（关机/省电导致），不补播 */
         const val MISSED_GRACE_MS = 10 * 60_000L

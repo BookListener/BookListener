@@ -1,16 +1,20 @@
 package com.booklistener.core
 
 import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
 
 /** 定时播放的起始方式：续播上次进度 / 从第一章开始 */
 enum class ScheduledStartMode { RESUME, FIRST }
 
 /**
- * 定时播放计划（spec: scheduled-playback）。
- * 单条计划、绑定作品（workId）——播放与队列的归属维度是 workId，不绑文件夹条目/内容文件。
- * 只接受本地来源作品；网盘作品不入计划（到点需联网，失败静默）。
+ * 一条定时播放闹钟（v2.2.29 起支持多条）。
+ *
+ * 每条的归属仍是 works 作品（workId）——播放与队列的归属维度是 workId，不绑文件夹条目/内容文件；
+ * 只接受本地来源作品（网盘作品到点需联网，失败静默）。
  */
-data class ScheduledPlaybackPlan(
+data class ScheduledAlarm(
+    val id: Long,
     val enabled: Boolean = false,
     val hour: Int = 7,
     val minute: Int = 0,
@@ -18,7 +22,7 @@ data class ScheduledPlaybackPlan(
     val startMode: ScheduledStartMode = ScheduledStartMode.RESUME,
     val fadeInSeconds: Int = 3,
     val volumeCapPercent: Int = 40,
-    /** 指向的作品在到点时已不存在（计划保留，由用户决定是否关闭） */
+    /** 指向的作品在到点时已不存在（闹钟保留，由用户决定改或删） */
     val invalid: Boolean = false
 ) {
     val hasTarget: Boolean get() = workId != null
@@ -26,7 +30,7 @@ data class ScheduledPlaybackPlan(
     /** "07:05" */
     fun timeLabel(): String = "%02d:%02d".format(hour, minute)
 
-    fun normalized(): ScheduledPlaybackPlan = copy(
+    fun normalized(): ScheduledAlarm = copy(
         hour = hour.coerceIn(0, 23),
         minute = minute.coerceIn(0, 59),
         fadeInSeconds = fadeInSeconds.coerceIn(0, 10),
@@ -34,46 +38,56 @@ data class ScheduledPlaybackPlan(
     )
 }
 
-/** 上一次触发的结果：时间 + 成败 + 失败原因（用于子页展示，避免"点了没动静"无从排查） */
+/** 上一次触发的结果：时间 + 成败 + 失败原因 */
 data class ScheduledPlaybackLastRun(
     val atMs: Long,
     val ok: Boolean,
     val reason: String? = null
 )
 
-/** 计划持久化：单条计划，prefs 足够（不新增表；续播进度复用 work_progress） */
-class ScheduledPlaybackPlanStore(context: Context) {
+/**
+ * 多条闹钟的持久化（v2.2.29）。
+ *
+ * 存 `player_prefs` 的一段 JSON，不新增表：闹钟是低频小对象，且 Receiver 冷启动时
+ * 需要零依赖读取（Room 首次打开要走迁移校验，闹钟场景不划算）。
+ * 旧版单条计划（`scheduled_playback_*`）在 [load] 时自动迁移为第一条闹钟。
+ */
+class ScheduledAlarmStore(context: Context) {
 
     private val prefs = context.getSharedPreferences("player_prefs", Context.MODE_PRIVATE)
 
-    fun load(): ScheduledPlaybackPlan = ScheduledPlaybackPlan(
-        enabled = prefs.getBoolean(KEY_ENABLED, false),
-        hour = prefs.getInt(KEY_HOUR, 7),
-        minute = prefs.getInt(KEY_MINUTE, 0),
-        workId = prefs.getLong(KEY_WORK_ID, 0L).takeIf { it > 0L },
-        startMode = if (prefs.getString(KEY_START_MODE, null) == ScheduledStartMode.FIRST.name) {
-            ScheduledStartMode.FIRST
-        } else {
-            ScheduledStartMode.RESUME
-        },
-        fadeInSeconds = prefs.getInt(KEY_FADE, 3),
-        volumeCapPercent = prefs.getInt(KEY_VOLUME_CAP, 40),
-        invalid = prefs.getBoolean(KEY_INVALID, false)
-    ).normalized()
-
-    fun save(plan: ScheduledPlaybackPlan) {
-        val p = plan.normalized()
-        prefs.edit()
-            .putBoolean(KEY_ENABLED, p.enabled)
-            .putInt(KEY_HOUR, p.hour)
-            .putInt(KEY_MINUTE, p.minute)
-            .putLong(KEY_WORK_ID, p.workId ?: 0L)
-            .putString(KEY_START_MODE, p.startMode.name)
-            .putInt(KEY_FADE, p.fadeInSeconds)
-            .putInt(KEY_VOLUME_CAP, p.volumeCapPercent)
-            .putBoolean(KEY_INVALID, p.invalid)
-            .commit()
+    fun load(): List<ScheduledAlarm> {
+        val raw = prefs.getString(KEY_ALARMS, null)
+        if (raw == null) return migrateLegacy()
+        return runCatching { parse(raw) }.getOrElse { emptyList() }
     }
+
+    fun saveAll(alarms: List<ScheduledAlarm>) {
+        val arr = JSONArray()
+        alarms.forEach { arr.put(toJson(it.normalized())) }
+        prefs.edit().putString(KEY_ALARMS, arr.toString()).commit()
+    }
+
+    /** 新增取号（单调递增，删除后不复用，避免旧 PendingIntent 打到新闹钟） */
+    fun newId(): Long {
+        val next = prefs.getLong(KEY_SEQ, 0L) + 1L
+        prefs.edit().putLong(KEY_SEQ, next).commit()
+        return next
+    }
+
+    fun upsert(alarm: ScheduledAlarm) {
+        val list = load().toMutableList()
+        val index = list.indexOfFirst { it.id == alarm.id }
+        val normalized = alarm.normalized()
+        if (index >= 0) list[index] = normalized else list.add(normalized)
+        saveAll(list)
+    }
+
+    fun delete(id: Long) {
+        saveAll(load().filterNot { it.id == id })
+    }
+
+    fun find(id: Long): ScheduledAlarm? = load().firstOrNull { it.id == id }
 
     /** 记录一次触发结果（成功/失败原因），子页「上次触发」据此展示 */
     fun recordLastRun(atMs: Long, ok: Boolean, reason: String?) {
@@ -94,18 +108,85 @@ class ScheduledPlaybackPlanStore(context: Context) {
         )
     }
 
+    private fun parse(raw: String): List<ScheduledAlarm> {
+        val arr = JSONArray(raw)
+        val out = mutableListOf<ScheduledAlarm>()
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            out.add(
+                ScheduledAlarm(
+                    id = o.getLong("id"),
+                    enabled = o.optBoolean("enabled", false),
+                    hour = o.optInt("hour", 7),
+                    minute = o.optInt("minute", 0),
+                    workId = o.optLong("workId", 0L).takeIf { it > 0L },
+                    startMode = if (o.optString("startMode") == ScheduledStartMode.FIRST.name) {
+                        ScheduledStartMode.FIRST
+                    } else {
+                        ScheduledStartMode.RESUME
+                    },
+                    fadeInSeconds = o.optInt("fade", 3),
+                    volumeCapPercent = o.optInt("cap", 40),
+                    invalid = o.optBoolean("invalid", false)
+                ).normalized()
+            )
+        }
+        return out
+    }
+
+    private fun toJson(a: ScheduledAlarm): JSONObject = JSONObject()
+        .put("id", a.id)
+        .put("enabled", a.enabled)
+        .put("hour", a.hour)
+        .put("minute", a.minute)
+        .put("workId", a.workId ?: 0L)
+        .put("startMode", a.startMode.name)
+        .put("fade", a.fadeInSeconds)
+        .put("cap", a.volumeCapPercent)
+        .put("invalid", a.invalid)
+
+    /** 旧版单条计划 → 第一条闹钟；只在首次读取时执行 */
+    private fun migrateLegacy(): List<ScheduledAlarm> {
+        val migrated = if (prefs.contains(LEGACY_KEY_ENABLED)) {
+            listOf(
+                ScheduledAlarm(
+                    id = newId(),
+                    enabled = prefs.getBoolean(LEGACY_KEY_ENABLED, false),
+                    hour = prefs.getInt(LEGACY_KEY_HOUR, 7),
+                    minute = prefs.getInt(LEGACY_KEY_MINUTE, 0),
+                    workId = prefs.getLong(LEGACY_KEY_WORK_ID, 0L).takeIf { it > 0L },
+                    startMode = if (prefs.getString(LEGACY_KEY_START_MODE, null) == ScheduledStartMode.FIRST.name) {
+                        ScheduledStartMode.FIRST
+                    } else {
+                        ScheduledStartMode.RESUME
+                    },
+                    fadeInSeconds = prefs.getInt(LEGACY_KEY_FADE, 3),
+                    volumeCapPercent = prefs.getInt(LEGACY_KEY_VOLUME_CAP, 40),
+                    invalid = prefs.getBoolean(LEGACY_KEY_INVALID, false)
+                ).normalized()
+            )
+        } else {
+            emptyList()
+        }
+        saveAll(migrated)
+        return migrated
+    }
+
     companion object {
-        const val KEY_ENABLED = "scheduled_playback_enabled"
-        const val KEY_HOUR = "scheduled_playback_hour"
-        const val KEY_MINUTE = "scheduled_playback_minute"
-        const val KEY_WORK_ID = "scheduled_playback_work_id"
-        const val KEY_START_MODE = "scheduled_playback_start_mode"
-        const val KEY_FADE = "scheduled_playback_fade_seconds"
-        const val KEY_VOLUME_CAP = "scheduled_playback_volume_cap"
-        const val KEY_INVALID = "scheduled_playback_invalid"
-        const val KEY_LAST_AT = "scheduled_playback_last_at"
-        const val KEY_LAST_OK = "scheduled_playback_last_ok"
-        const val KEY_LAST_REASON = "scheduled_playback_last_reason"
+        private const val KEY_ALARMS = "scheduled_alarms_v2"
+        private const val KEY_SEQ = "scheduled_alarm_seq"
+        private const val KEY_LAST_AT = "scheduled_playback_last_at"
+        private const val KEY_LAST_OK = "scheduled_playback_last_ok"
+        private const val KEY_LAST_REASON = "scheduled_playback_last_reason"
+
+        private const val LEGACY_KEY_ENABLED = "scheduled_playback_enabled"
+        private const val LEGACY_KEY_HOUR = "scheduled_playback_hour"
+        private const val LEGACY_KEY_MINUTE = "scheduled_playback_minute"
+        private const val LEGACY_KEY_WORK_ID = "scheduled_playback_work_id"
+        private const val LEGACY_KEY_START_MODE = "scheduled_playback_start_mode"
+        private const val LEGACY_KEY_FADE = "scheduled_playback_fade_seconds"
+        private const val LEGACY_KEY_VOLUME_CAP = "scheduled_playback_volume_cap"
+        private const val LEGACY_KEY_INVALID = "scheduled_playback_invalid"
     }
 }
 
@@ -128,4 +209,9 @@ object ScheduledPlaybackTime {
         }
         return at
     }
+
+    /** 多条闹钟里最近的一次触发；没有可用的返回 null */
+    fun nextAcross(alarms: List<ScheduledAlarm>, nowMs: Long): Long? =
+        alarms.filter { it.enabled && it.hasTarget }
+            .minOfOrNull { nextTriggerAt(nowMs, it.hour, it.minute) }
 }

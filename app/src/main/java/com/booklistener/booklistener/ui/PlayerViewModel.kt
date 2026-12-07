@@ -48,8 +48,8 @@ import com.booklistener.player.PlaybackState
 import com.booklistener.player.ScheduledPlaybackScheduler
 import com.booklistener.player.SleepTimerExpiry
 import com.booklistener.core.ScheduledPlaybackLastRun
-import com.booklistener.core.ScheduledPlaybackPlan
-import com.booklistener.core.ScheduledPlaybackPlanStore
+import com.booklistener.core.ScheduledAlarm
+import com.booklistener.core.ScheduledAlarmStore
 import com.booklistener.core.ScheduledPlaybackTime
 import com.booklistener.core.ScheduledStartMode
 import com.booklistener.source.WebDavAudioSource
@@ -374,10 +374,11 @@ class PlayerViewModel @JvmOverloads constructor(
     internal fun shouldLoopAb(positionMs: Long, abA: Long?, abB: Long?): Boolean =
         abA != null && abB != null && abB > abA && positionMs >= abB
 
-    // ---- v2.2.26 定时播放（spec: scheduled-playback）：到点从库里重建队列并起播 ----
-    private val scheduledStore = ScheduledPlaybackPlanStore(getApplication())
-    private val _scheduledPlan = MutableStateFlow(scheduledStore.load())
-    val scheduledPlan: StateFlow<ScheduledPlaybackPlan> = _scheduledPlan.asStateFlow()
+    // ---- v2.2.26 定时播放（spec: scheduled-playback）；v2.2.29 支持多条闹钟 ----
+    private val alarmStore = ScheduledAlarmStore(getApplication())
+
+    private val _scheduledAlarms = MutableStateFlow(alarmStore.load())
+    val scheduledAlarms: StateFlow<List<ScheduledAlarm>> = _scheduledAlarms.asStateFlow()
 
     private val _exactAlarmGranted = MutableStateFlow(ScheduledPlaybackScheduler.canScheduleExact(getApplication()))
     val exactAlarmGranted: StateFlow<Boolean> = _exactAlarmGranted.asStateFlow()
@@ -386,7 +387,7 @@ class PlayerViewModel @JvmOverloads constructor(
         MutableStateFlow(androidx.core.app.NotificationManagerCompat.from(getApplication()).areNotificationsEnabled())
     val notificationsEnabled: StateFlow<Boolean> = _notificationsEnabled.asStateFlow()
 
-    /** 下次触发时刻（毫秒）；未启用或无目标为 null */
+    /** 所有启用闹钟里最近的一次触发（毫秒）；没有可用的为 null */
     private val _scheduledNextAt = MutableStateFlow<Long?>(null)
     val scheduledNextAt: StateFlow<Long?> = _scheduledNextAt.asStateFlow()
 
@@ -395,26 +396,56 @@ class PlayerViewModel @JvmOverloads constructor(
     val scheduledWorks: StateFlow<List<AlbumSummary>> = _scheduledWorks.asStateFlow()
 
     /** 上次触发结果：子页据此证明"闹钟到底有没有到点、到点后成没成" */
-    private val _scheduledLastRun = MutableStateFlow(scheduledStore.lastRun())
+    private val _scheduledLastRun = MutableStateFlow(alarmStore.lastRun())
     val scheduledLastRun: StateFlow<ScheduledPlaybackLastRun?> = _scheduledLastRun.asStateFlow()
 
-    /** 进入子页时刷新：授权状态、通知开关、计划、下次触发、可选作品 */
+    /** 进入页面时刷新：授权状态、通知开关、闹钟列表、下次触发、可选作品 */
     fun refreshScheduledState() {
         _exactAlarmGranted.value = ScheduledPlaybackScheduler.canScheduleExact(getApplication())
         _notificationsEnabled.value =
             androidx.core.app.NotificationManagerCompat.from(getApplication()).areNotificationsEnabled()
-        _scheduledPlan.value = scheduledStore.load()
-        _scheduledLastRun.value = scheduledStore.lastRun()
+        _scheduledAlarms.value = alarmStore.load().sortedBy { it.hour * 60 + it.minute }
+        _scheduledLastRun.value = alarmStore.lastRun()
         publishNextTrigger()
         loadScheduledWorks()
+    }
+
+    /** 新建一条闹钟（默认 07:00、未选作品、未启用），返回新 id 供 UI 直接进编辑页 */
+    fun addScheduledAlarm(): Long {
+        val id = alarmStore.newId()
+        val alarm = ScheduledAlarm(id = id, enabled = false)
+        alarmStore.upsert(alarm)
+        refreshScheduledState()
+        return id
+    }
+
+    /** 编辑/启停/改时间/改作品都走这里：落库 → 重排这一条 → 刷新展示 */
+    fun updateScheduledAlarm(alarm: ScheduledAlarm) {
+        val normalized = alarm.normalized()
+        if (normalized.enabled && normalized.workId == null) {
+            _eventMsg.value = getString(MessageCatalog.MSG_SCHEDULED_NEED_WORK)
+            return
+        }
+        alarmStore.upsert(normalized.copy(invalid = false))
+        // 未启用/无目标时 schedule() 内部自行取消
+        ScheduledPlaybackScheduler.schedule(getApplication(), normalized.copy(invalid = false))
+        _scheduledAlarms.value = alarmStore.load().sortedBy { it.hour * 60 + it.minute }
+        publishNextTrigger()
+    }
+
+    fun deleteScheduledAlarm(id: Long) {
+        ScheduledPlaybackScheduler.cancel(getApplication(), id)
+        alarmStore.delete(id)
+        refreshScheduledState()
     }
 
     /**
      * 立即试听：走与到点完全相同的链路（Receiver → PlaybackLauncher → 前台服务 → 渐入），
      * 只是不等闹钟。用于验证"链路通不通"，把系统层面和代码层面的问题区分开。
      */
-    fun testScheduledNow() {
-        if (_scheduledPlan.value.workId == null) {
+    fun testScheduledNow(alarmId: Long) {
+        val alarm = alarmStore.find(alarmId) ?: return
+        if (alarm.workId == null) {
             _eventMsg.value = getString(MessageCatalog.MSG_SCHEDULED_NEED_WORK)
             return
         }
@@ -422,11 +453,13 @@ class PlayerViewModel @JvmOverloads constructor(
         app.sendBroadcast(
             android.content.Intent(app, com.booklistener.player.ScheduledPlaybackReceiver::class.java)
                 .setAction(ScheduledPlaybackScheduler.ACTION_START_NOW)
+                .putExtra(ScheduledPlaybackScheduler.EXTRA_ALARM_ID, alarmId)
                 .putExtra(ScheduledPlaybackScheduler.EXTRA_FORCE, true)
         )
         viewModelScope.launch {
             kotlinx.coroutines.delay(1500)
-            _scheduledLastRun.value = scheduledStore.lastRun()
+            _scheduledLastRun.value = alarmStore.lastRun()
+            _scheduledAlarms.value = alarmStore.load().sortedBy { it.hour * 60 + it.minute }
         }
     }
 
@@ -440,47 +473,11 @@ class PlayerViewModel @JvmOverloads constructor(
         }
     }
 
-    fun setScheduledEnabled(enabled: Boolean) {
-        val plan = _scheduledPlan.value
-        if (enabled && plan.workId == null) {
-            _eventMsg.value = getString(MessageCatalog.MSG_SCHEDULED_NEED_WORK)
-            return
-        }
-        persistScheduled(plan.copy(enabled = enabled, invalid = false))
-    }
-
-    fun setScheduledTime(hour: Int, minute: Int) {
-        persistScheduled(_scheduledPlan.value.copy(hour = hour, minute = minute))
-    }
-
-    fun setScheduledWork(workId: Long) {
-        persistScheduled(_scheduledPlan.value.copy(workId = workId, invalid = false))
-    }
-
-    fun setScheduledStartMode(mode: ScheduledStartMode) {
-        persistScheduled(_scheduledPlan.value.copy(startMode = mode))
-    }
-
-    fun setScheduledVolumeCap(percent: Int) {
-        persistScheduled(_scheduledPlan.value.copy(volumeCapPercent = percent))
-    }
-
-    private fun persistScheduled(plan: ScheduledPlaybackPlan) {
-        val normalized = plan.normalized()
-        scheduledStore.save(normalized)
-        _scheduledPlan.value = normalized
-        // 未启用/无目标时 schedule() 内部自行取消
-        ScheduledPlaybackScheduler.schedule(getApplication(), normalized)
-        publishNextTrigger()
-    }
-
     private fun publishNextTrigger() {
-        val p = _scheduledPlan.value
-        _scheduledNextAt.value = if (p.enabled && p.workId != null) {
-            ScheduledPlaybackTime.nextTriggerAt(System.currentTimeMillis(), p.hour, p.minute)
-        } else {
-            null
-        }
+        _scheduledNextAt.value = ScheduledPlaybackTime.nextAcross(
+            _scheduledAlarms.value,
+            System.currentTimeMillis()
+        )
     }
 
     // ---- 文件夹浏览（SAF OpenDocumentTree）----

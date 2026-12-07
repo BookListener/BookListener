@@ -230,4 +230,13 @@
     <string name="scheduled_last_fgs">System blocked background start, notification sent</string>
     <string name="scheduled_last_failed">Failed</string>
     <string name="scheduled_next_tomorrow_hint">Todays time has passed, next trigger is tomorrow</string>
+    <string name="scheduled_alarm_add">Add alarm</string>
+    <string name="scheduled_alarm_empty">No scheduled playback yet</string>
+    <string name="scheduled_alarm_empty_hint">Tap Add alarm below to create the first one</string>
+    <string name="scheduled_alarm_new_title">New alarm</string>
+    <string name="scheduled_alarm_edit_title">Edit alarm</string>
+    <string name="scheduled_alarm_delete">Delete this alarm</string>
+    <string name="scheduled_alarm_work_none">No work selected</string>
+    <string name="scheduled_alarm_count">%1$d alarms</string>
+    <string name="settings_scheduled_row_multi">%1$d alarms · next %2$s</string>
 </resources>

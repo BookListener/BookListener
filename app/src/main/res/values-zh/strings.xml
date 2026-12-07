@@ -230,4 +230,13 @@
     <string name="scheduled_last_fgs">系统拦截后台起播，已发提醒</string>
     <string name="scheduled_last_failed">触发失败</string>
     <string name="scheduled_next_tomorrow_hint">今天该时刻已过，将在明天触发</string>
+    <string name="scheduled_alarm_add">添加闹钟</string>
+    <string name="scheduled_alarm_empty">还没有定时播放</string>
+    <string name="scheduled_alarm_empty_hint">点击下方“添加闹钟”创建第一条</string>
+    <string name="scheduled_alarm_new_title">新建闹钟</string>
+    <string name="scheduled_alarm_edit_title">编辑闹钟</string>
+    <string name="scheduled_alarm_delete">删除这个闹钟</string>
+    <string name="scheduled_alarm_work_none">未选择作品</string>
+    <string name="scheduled_alarm_count">%1$d 个闹钟</string>
+    <string name="settings_scheduled_row_multi">%1$d 个闹钟 · 下次 %2$s</string>
 </resources>

@@ -3,7 +3,7 @@ package com.booklistener.player
 import android.content.Context
 import com.booklistener.core.AppLog
 import com.booklistener.core.AudioItem
-import com.booklistener.core.ScheduledPlaybackPlan
+import com.booklistener.core.ScheduledAlarm
 import com.booklistener.data.MediaRepository
 import com.booklistener.db.AppDatabase
 import kotlinx.coroutines.Dispatchers
@@ -41,12 +41,12 @@ object PlaybackLauncher {
      */
     suspend fun launchScheduled(
         context: Context,
-        plan: ScheduledPlaybackPlan,
+        alarm: ScheduledAlarm,
         repo: MediaRepository = MediaRepository(context)
     ): Result<Unit> {
-        val workId = plan.workId ?: return Result.failure(IllegalStateException("plan has no work"))
+        val workId = alarm.workId ?: return Result.failure(IllegalStateException("alarm has no work"))
         val db = AppDatabase.getInstance(context)
-        val planQueue = ScheduledPlaybackQueue.build(db, workId, plan.startMode)
+        val planQueue = ScheduledPlaybackQueue.build(db, workId, alarm.startMode)
             .getOrElse { return Result.failure(it) }
 
         val playable = resolveAll(repo, planQueue.items, planQueue.coverUri)
@@ -66,8 +66,8 @@ object PlaybackLauncher {
                     startIndex = planQueue.startIndex,
                     startPositionMs = planQueue.startPositionMs,
                     ownerId = planQueue.ownerId,
-                    fadeInSeconds = plan.fadeInSeconds,
-                    volumeCapPercent = plan.volumeCapPercent
+                    fadeInSeconds = alarm.fadeInSeconds,
+                    volumeCapPercent = alarm.volumeCapPercent
                 )
             }.onFailure { AppLog.e("startScheduledQueue failed", it) }
         }

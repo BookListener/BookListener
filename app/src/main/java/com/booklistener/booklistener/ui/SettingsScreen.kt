@@ -460,17 +460,21 @@ fun SettingsScreen(
                 },
                 onClick = { showGlobalSleep = true }
             )
-            val scheduledPlan by viewModel.scheduledPlan.collectAsStateWithLifecycle()
+            val alarms by viewModel.scheduledAlarms.collectAsStateWithLifecycle()
+            val nextAt by viewModel.scheduledNextAt.collectAsStateWithLifecycle()
             SettingsNavRow(
                 icon = AppIcons.Alarm,
                 title = stringResource(R.string.settings_scheduled_row),
                 desc = {
                     when {
-                        scheduledPlan.enabled && scheduledPlan.invalid ->
-                            stringResource(R.string.scheduled_invalid_target)
-                        scheduledPlan.enabled ->
-                            stringResource(R.string.settings_scheduled_row_on, scheduledPlan.timeLabel())
-                        else -> stringResource(R.string.settings_scheduled_row_off)
+                        alarms.isEmpty() -> stringResource(R.string.settings_scheduled_row_off)
+                        nextAt == null -> stringResource(R.string.scheduled_alarm_count, alarms.size)
+                        else -> stringResource(
+                            R.string.settings_scheduled_row_multi,
+                            alarms.size,
+                            java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
+                                .format(java.util.Date(nextAt!!))
+                        )
                     }
                 },
                 onClick = { showScheduled = true }
@@ -600,23 +604,22 @@ private fun currentVersionName(): String {
 }
 
 /**
- * 定时播放子页（v2.2.26，spec: scheduled-playback）。
- * 结构对齐缓存子页：返回箭头 + 标题（titleMedium）+ 说明 + 配置项卡片；
- * 主页只列入口，开关放在子页内。
+ * 定时播放管理页（v2.2.29，spec: scheduled-playback）。
+ *
+ * 主页只列入口；进入这里是"已有闹钟的清单"——列表 + 添加按钮，配置项都收进编辑页，
+ * 避免列表页既是清单又是表单（一条闹钟的编辑态和清单态混在一起时，改哪条都不明确）。
  */
 @Composable
 private fun ScheduledPlaybackScreen(viewModel: PlayerViewModel, onBack: () -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
-    val plan by viewModel.scheduledPlan.collectAsStateWithLifecycle()
-    val works by viewModel.scheduledWorks.collectAsStateWithLifecycle()
+    val alarms by viewModel.scheduledAlarms.collectAsStateWithLifecycle()
     val granted by viewModel.exactAlarmGranted.collectAsStateWithLifecycle()
     val notificationsOn by viewModel.notificationsEnabled.collectAsStateWithLifecycle()
     val nextAt by viewModel.scheduledNextAt.collectAsStateWithLifecycle()
     val lastRun by viewModel.scheduledLastRun.collectAsStateWithLifecycle()
-    var pickingWork by remember { mutableStateOf(false) }
-    var showTimePicker by remember { mutableStateOf(false) }
+    var editingId by remember { mutableStateOf<Long?>(null) }
 
-    // 从系统设置返回（授权闹钟/通知）时刷新状态
+    // 从系统设置/编辑页返回时刷新授权、列表与触发记录
     val owner = androidx.compose.ui.platform.LocalLifecycleOwner.current
     androidx.compose.runtime.DisposableEffect(owner) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
@@ -626,70 +629,13 @@ private fun ScheduledPlaybackScreen(viewModel: PlayerViewModel, onBack: () -> Un
         onDispose { owner.lifecycle.removeObserver(observer) }
     }
 
-    if (pickingWork) {
-        BackHandler(onBack = { pickingWork = false })
-        Column(modifier = Modifier.fillMaxSize()) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(onClick = { pickingWork = false }) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
-                        contentDescription = stringResource(R.string.nav_back),
-                        modifier = Modifier.size(28.dp)
-                    )
-                }
-                Text(
-                    text = stringResource(R.string.scheduled_work_picker),
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.padding(start = 4.dp)
-                )
-            }
-            // 作品列表可滚动（作品多时不再被裁掉）
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .verticalScroll(rememberScrollState())
-                    .padding(bottom = 96.dp)
-            ) {
-            SettingsContentCard {
-                Column(modifier = Modifier.padding(top = 4.dp)) {
-                    if (works.isEmpty()) {
-                        Text(
-                            text = stringResource(R.string.scheduled_work_empty),
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(vertical = 16.dp)
-                        )
-                    }
-                    works.forEachIndexed { index, work ->
-                        val selected = plan.workId == work.workId
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    viewModel.setScheduledWork(work.workId)
-                                    pickingWork = false
-                                }
-                                .padding(vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = work.album,
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = if (selected) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.weight(1f)
-                            )
-                            RadioButton(selected = selected, onClick = null)
-                        }
-                        if (index != works.lastIndex) HorizontalDivider()
-                    }
-                }
-            }
-            }
-        }
+    val editing = editingId?.let { id -> alarms.firstOrNull { it.id == id } }
+    if (editing != null) {
+        ScheduledAlarmEditScreen(
+            viewModel = viewModel,
+            alarm = editing,
+            onBack = { editingId = null }
+        )
         return
     }
 
@@ -723,64 +669,85 @@ private fun ScheduledPlaybackScreen(viewModel: PlayerViewModel, onBack: () -> Un
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
         )
 
-        // ---- 启用 / 时间 / 授权 / 下次触发 ----
-        SettingsContentCard {
-            Column(modifier = Modifier.padding(vertical = 4.dp)) {
-                val canEnable = plan.workId != null
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable(enabled = !canEnable) { pickingWork = true }
-                        .padding(vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.scheduled_enable),
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = if (canEnable) MaterialTheme.colorScheme.onSurface
-                            else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        // 前置条件：未选作品不可启用（点整行直接去选）
-                        if (!canEnable) {
-                            Text(
-                                text = stringResource(R.string.scheduled_enable_locked),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+        if (alarms.isEmpty()) {
+            // 空态：bodyLarge + onSurfaceVariant + 顶部 48dp + 居中 + 左右 24dp（项目统一规范）
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 48.dp, start = 24.dp, end = 24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    text = stringResource(R.string.scheduled_alarm_empty),
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = stringResource(R.string.scheduled_alarm_empty_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 8.dp)
+                )
+            }
+        } else {
+            SettingsContentCard {
+                Column {
+                    alarms.forEachIndexed { index, alarm ->
+                        val workName = alarm.workId?.let { id ->
+                            viewModel.scheduledWorks.value.firstOrNull { it.workId == id }?.album
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { editingId = alarm.id }
+                                .padding(vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = alarm.timeLabel(),
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = if (alarm.enabled) MaterialTheme.colorScheme.onSurface
+                                    else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = workName ?: stringResource(R.string.scheduled_alarm_work_none),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (alarm.invalid) MaterialTheme.colorScheme.error
+                                    else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = alarm.enabled,
+                                // 未选作品不可启用（前置条件与编辑页同一语义）
+                                enabled = alarm.workId != null,
+                                onCheckedChange = { viewModel.updateScheduledAlarm(alarm.copy(enabled = it)) }
                             )
                         }
+                        if (index != alarms.lastIndex) HorizontalDivider()
                     }
-                    Switch(
-                        checked = plan.enabled,
-                        enabled = canEnable,
-                        onCheckedChange = { viewModel.setScheduledEnabled(it) }
-                    )
                 }
-                HorizontalDivider()
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { showTimePicker = true }
-                        .padding(vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = stringResource(R.string.scheduled_time),
-                        style = MaterialTheme.typography.bodyLarge,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Text(
-                        text = plan.timeLabel(),
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
-                        contentDescription = null,
-                        modifier = Modifier.padding(start = 4.dp)
-                    )
-                }
-                HorizontalDivider()
+            }
+        }
+
+        Button(
+            onClick = { editingId = viewModel.addScheduledAlarm() },
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+        ) {
+            Icon(
+                imageVector = AppIcons.Alarm,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.size(8.dp))
+            Text(text = stringResource(R.string.scheduled_alarm_add))
+        }
+
+        // ---- 授权 / 下次触发 / 上次触发 ----
+        SettingsContentCard {
+            Column(modifier = Modifier.padding(vertical = 4.dp)) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -831,7 +798,6 @@ private fun ScheduledPlaybackScreen(viewModel: PlayerViewModel, onBack: () -> Un
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    // 「到点没响」最常见的原因其实是：设的时刻今天已经过了，第一次要到明天
                     if (nextAt != null && !isToday(nextAt!!)) {
                         Text(
                             text = stringResource(R.string.scheduled_next_tomorrow_hint),
@@ -840,38 +806,9 @@ private fun ScheduledPlaybackScreen(viewModel: PlayerViewModel, onBack: () -> Un
                         )
                     }
                 }
-            }
-        }
-
-        // ---- 触发诊断：立即试听 + 上次触发结果 ----
-        SettingsContentCard {
-            Column {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { viewModel.testScheduledNow() }
-                        .padding(vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.scheduled_test_now),
-                            style = MaterialTheme.typography.bodyLarge
-                        )
-                        Text(
-                            text = stringResource(R.string.scheduled_test_now_desc),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
-                        contentDescription = null
-                    )
-                }
                 HorizontalDivider()
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp),
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
@@ -889,14 +826,7 @@ private fun ScheduledPlaybackScreen(viewModel: PlayerViewModel, onBack: () -> Un
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Text(
-                            text = when {
-                                lastRun == null -> ""
-                                lastRun!!.ok -> stringResource(R.string.scheduled_last_ok)
-                                lastRun!!.reason == "missed" -> stringResource(R.string.scheduled_last_missed)
-                                lastRun!!.reason == "no_exact" -> stringResource(R.string.scheduled_last_no_exact)
-                                lastRun!!.reason == "fgs_denied" -> stringResource(R.string.scheduled_last_fgs)
-                                else -> stringResource(R.string.scheduled_last_failed)
-                            },
+                            text = lastRunReasonText(lastRun),
                             style = MaterialTheme.typography.bodySmall,
                             color = if (lastRun?.ok == true) MaterialTheme.colorScheme.primary
                             else MaterialTheme.colorScheme.error
@@ -914,13 +844,141 @@ private fun ScheduledPlaybackScreen(viewModel: PlayerViewModel, onBack: () -> Un
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
             )
         }
-        if (plan.enabled && plan.invalid) {
+    }
+}
+
+/** 单条闹钟的编辑页：时间 / 作品 / 起始方式 / 音量上限 / 启用 / 立即试听 / 删除 */
+@Composable
+private fun ScheduledAlarmEditScreen(
+    viewModel: PlayerViewModel,
+    alarm: com.booklistener.core.ScheduledAlarm,
+    onBack: () -> Unit
+) {
+    val works by viewModel.scheduledWorks.collectAsStateWithLifecycle()
+    val lastRun by viewModel.scheduledLastRun.collectAsStateWithLifecycle()
+    var pickingWork by remember { mutableStateOf(false) }
+    var showTimePicker by remember { mutableStateOf(false) }
+
+    if (pickingWork) {
+        BackHandler(onBack = { pickingWork = false })
+        Column(modifier = Modifier.fillMaxSize()) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = { pickingWork = false }) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                        contentDescription = stringResource(R.string.nav_back),
+                        modifier = Modifier.size(28.dp)
+                    )
+                }
+                Text(
+                    text = stringResource(R.string.scheduled_work_picker),
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.padding(start = 4.dp)
+                )
+            }
+            // 作品列表可滚动（作品多时不被裁切）
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState())
+                    .padding(bottom = 96.dp)
+            ) {
+                SettingsContentCard {
+                    Column(modifier = Modifier.padding(top = 4.dp)) {
+                        if (works.isEmpty()) {
+                            Text(
+                                text = stringResource(R.string.scheduled_work_empty),
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(vertical = 16.dp)
+                            )
+                        }
+                        works.forEachIndexed { index, work ->
+                            val selected = alarm.workId == work.workId
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        viewModel.updateScheduledAlarm(alarm.copy(workId = work.workId))
+                                        pickingWork = false
+                                    }
+                                    .padding(vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = work.album,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = if (selected) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                RadioButton(selected = selected, onClick = null)
+                            }
+                            if (index != works.lastIndex) HorizontalDivider()
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(bottom = 96.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                    contentDescription = stringResource(R.string.nav_back),
+                    modifier = Modifier.size(28.dp)
+                )
+            }
             Text(
-                text = stringResource(R.string.scheduled_invalid_target),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                text = if (alarm.id == 0L || alarm.workId == null) {
+                    stringResource(R.string.scheduled_alarm_new_title)
+                } else {
+                    stringResource(R.string.scheduled_alarm_edit_title)
+                },
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.padding(start = 4.dp)
             )
+        }
+
+        // ---- 时间 ----
+        SettingsContentCard {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { showTimePicker = true }
+                    .padding(vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stringResource(R.string.scheduled_time),
+                    style = MaterialTheme.typography.bodyLarge,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = alarm.timeLabel(),
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Icon(
+                    imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                    contentDescription = null,
+                    modifier = Modifier.padding(start = 4.dp)
+                )
+            }
         }
 
         // ---- 作品 ----
@@ -938,8 +996,8 @@ private fun ScheduledPlaybackScreen(viewModel: PlayerViewModel, onBack: () -> Un
                         style = MaterialTheme.typography.bodyLarge
                     )
                     Text(
-                        text = works.firstOrNull { it.workId == plan.workId }?.album
-                            ?: stringResource(R.string.scheduled_work_none),
+                        text = works.firstOrNull { it.workId == alarm.workId }?.album
+                            ?: stringResource(R.string.scheduled_alarm_work_none),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -947,6 +1005,38 @@ private fun ScheduledPlaybackScreen(viewModel: PlayerViewModel, onBack: () -> Un
                 Icon(
                     imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
                     contentDescription = null
+                )
+            }
+        }
+
+        // ---- 启用（未选作品不可启用，前置条件显式说明）----
+        SettingsContentCard {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(enabled = alarm.workId == null) { pickingWork = true }
+                    .padding(vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.scheduled_enable),
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = if (alarm.workId != null) MaterialTheme.colorScheme.onSurface
+                        else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (alarm.workId == null) {
+                        Text(
+                            text = stringResource(R.string.scheduled_enable_locked),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                Switch(
+                    checked = alarm.enabled,
+                    enabled = alarm.workId != null,
+                    onCheckedChange = { viewModel.updateScheduledAlarm(alarm.copy(enabled = it)) }
                 )
             }
         }
@@ -964,11 +1054,11 @@ private fun ScheduledPlaybackScreen(viewModel: PlayerViewModel, onBack: () -> Un
                     com.booklistener.core.ScheduledStartMode.RESUME to stringResource(R.string.scheduled_start_resume),
                     com.booklistener.core.ScheduledStartMode.FIRST to stringResource(R.string.scheduled_start_first)
                 ).forEachIndexed { index, (mode, label) ->
-                    val selected = plan.startMode == mode
+                    val selected = alarm.startMode == mode
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { viewModel.setScheduledStartMode(mode) }
+                            .clickable { viewModel.updateScheduledAlarm(alarm.copy(startMode = mode)) }
                             .padding(vertical = 14.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -997,11 +1087,11 @@ private fun ScheduledPlaybackScreen(viewModel: PlayerViewModel, onBack: () -> Un
                 )
                 val caps = listOf(30, 40, 50, 60)
                 caps.forEachIndexed { index, cap ->
-                    val selected = plan.volumeCapPercent == cap
+                    val selected = alarm.volumeCapPercent == cap
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { viewModel.setScheduledVolumeCap(cap) }
+                            .clickable { viewModel.updateScheduledAlarm(alarm.copy(volumeCapPercent = cap)) }
                             .padding(vertical = 14.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -1018,19 +1108,94 @@ private fun ScheduledPlaybackScreen(viewModel: PlayerViewModel, onBack: () -> Un
                 }
             }
         }
+
+        // ---- 立即试听（同一条链路，只是不等闹钟）----
+        SettingsContentCard {
+            Column {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { viewModel.testScheduledNow(alarm.id) }
+                        .padding(vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.scheduled_test_now),
+                            style = MaterialTheme.typography.bodyLarge
+                        )
+                        Text(
+                            text = stringResource(R.string.scheduled_test_now_desc),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                        contentDescription = null
+                    )
+                }
+                if (lastRun != null) {
+                    HorizontalDivider()
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = stringResource(R.string.scheduled_last_run),
+                            style = MaterialTheme.typography.bodyLarge,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = lastRunReasonText(lastRun),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (lastRun?.ok == true) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            }
+        }
+
+        // ---- 删除 ----
+        TextButton(
+            onClick = {
+                viewModel.deleteScheduledAlarm(alarm.id)
+                onBack()
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp)
+        ) {
+            Text(
+                text = stringResource(R.string.scheduled_alarm_delete),
+                color = MaterialTheme.colorScheme.error
+            )
+        }
     }
 
     if (showTimePicker) {
         TimeWheelDialog(
-            hour = plan.hour,
-            minute = plan.minute,
+            hour = alarm.hour,
+            minute = alarm.minute,
             onDismiss = { showTimePicker = false },
             onConfirm = { h, m ->
-                viewModel.setScheduledTime(h, m)
+                viewModel.updateScheduledAlarm(alarm.copy(hour = h, minute = m))
                 showTimePicker = false
             }
         )
     }
+}
+
+/** 触发结果 → 人话（管理页与编辑页共用） */
+@Composable
+private fun lastRunReasonText(run: com.booklistener.core.ScheduledPlaybackLastRun?): String = when {
+    run == null -> ""
+    run.ok -> stringResource(R.string.scheduled_last_ok)
+    run.reason == "missed" -> stringResource(R.string.scheduled_last_missed)
+    run.reason == "no_exact" -> stringResource(R.string.scheduled_last_no_exact)
+    run.reason == "fgs_denied" -> stringResource(R.string.scheduled_last_fgs)
+    else -> stringResource(R.string.scheduled_last_failed)
 }
 
 private val WHEEL_ITEM_HEIGHT = 40.dp
