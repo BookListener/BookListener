@@ -422,3 +422,12 @@ v2.1.9 已删除 `enterFolderWithRecord`（条目级队列 ownerId=entryId）—
 - **页面拆分**：`定时播放` = 管理页（清单 + 「添加闹钟」+ 授权/下次/上次触发）；单条配置全在编辑页（时间转盘、作品、启用、起始方式、音量、立即试听、删除）。**删除只放编辑页**——列表行点击已经用来进编辑，再叠滑动手势只会误删。
 - **迁移**：`scheduled_playback_*` 旧键在首次读取时转成第一条闹钟，迁移后立即写回列表；旧键保留（回滚安全）。
 - **已知限制**：两条闹钟撞同一分钟时会先后起播，后者覆盖前者（ExoPlayer 单例）；未做排队合并。
+
+### 6. 音量提升（媒体流补偿）与新建/编辑页分离（v2.2.30）
+- **为什么不能靠 `player.volume` 突破静音**：`player.volume` 是 0–1 的乘法因子，作用在 `USAGE_MEDIA` 的 `STREAM_MUSIC` 上；媒体流为 0 时乘出必为 0。要出声必须改流音量本身（`AudioManager.setStreamVolume(STREAM_MUSIC, ...)`，需 `MODIFY_AUDIO_SETTINGS`）。
+- **边界（用户明确要求）**：只抬 `STREAM_MUSIC`，**不突破勿扰与静音模式**——不用 `STREAM_ALARM`（会穿静音/震动）、不改 ringer mode。`isVolumeFixed` 设备与勿扰拒绝时不生效，但要保证起播照常进行。
+- **唯一出口**：`player/VolumeBoostController.kt`。`apply(context, percent)` 先记原值再抬到目标；`restore()` 只在"当前值仍等于我们写下去的值"时还原（用户中途手动调过就保留用户的）。`restoreStale(context)` 用 prefs 里的 `volume_boost_applied_index` 处理"进程被杀把音量停在补偿值"的残留，服务 `onCreate` 先调一次。
+- **还原时机**：`PlaybackController` 的 `onIsPlayingChanged(false)`、`detach()`、`setQueue()` / `prepareFolder()`（用户接管播别的内容）、`MediaPlayService.onDestroy()`。
+- **起播顺序**：补偿必须在渐入之前（`PlaybackLauncher` 里先补偿再 `startScheduledQueue`），否则头几秒是在 0 音量上做渐入。补偿开启时相对系数固定 100%，关闭时沿用 `volumeCapPercent`（字段保留，UI 不再暴露，新建默认 100）。
+- **页面分离**：新建页提交式（`createScheduledAlarm` 才落库，创建即启用，未选作品按钮禁用并写明前置条件，无启用开关）；编辑页即时保存（每次改动落库并重排该条）。两页共用「触发 / 内容 / 出声」三组与同一套行组件（`AlarmTimeRow` / `AlarmWorkRow` / `AlarmStartModeRows` / `AlarmAudioRows` / `AlarmWorkPicker`）。
+- **出声组条件展开**：开关关只显示"遵循系统媒体音量"+"媒体音量为 0 则无声"（error 色）；开才展开目标音量滑条（10–100%、步进 5%）与当前媒体音量参照。同一时刻只暴露一个音量数字——旧的三档"音量上限"必须移除，否则两个数字并列会被理解成叠加。

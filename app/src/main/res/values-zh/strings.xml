@@ -239,4 +239,17 @@
     <string name="scheduled_alarm_work_none">未选择作品</string>
     <string name="scheduled_alarm_count">%1$d 个闹钟</string>
     <string name="settings_scheduled_row_multi">%1$d 个闹钟 · 下次 %2$s</string>
+    <string name="scheduled_group_trigger">触发</string>
+    <string name="scheduled_group_content">内容</string>
+    <string name="scheduled_group_audio">出声</string>
+    <string name="scheduled_boost">音量提升</string>
+    <string name="scheduled_boost_off_note">遵循当前媒体音量。</string>
+    <string name="scheduled_boost_off_risk">若媒体音量为 0，到点会开始播放但没有声音。</string>
+    <string name="scheduled_boost_on_note">起播时把系统媒体音量提升到目标值，播完或停止后恢复。</string>
+    <string name="scheduled_boost_on_risk">会临时影响其他应用；勿扰或系统策略拒绝时不生效。</string>
+    <string name="scheduled_boost_target">目标音量</string>
+    <string name="scheduled_boost_current">当前系统媒体音量 %1$d%%</string>
+    <string name="scheduled_boost_current_unknown">读不到当前系统媒体音量</string>
+    <string name="scheduled_create">创建闹钟</string>
+    <string name="scheduled_create_locked">选择作品后才能创建</string>
 </resources>

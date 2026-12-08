@@ -239,4 +239,17 @@
     <string name="scheduled_alarm_work_none">No work selected</string>
     <string name="scheduled_alarm_count">%1$d alarms</string>
     <string name="settings_scheduled_row_multi">%1$d alarms · next %2$s</string>
+    <string name="scheduled_group_trigger">Trigger</string>
+    <string name="scheduled_group_content">Content</string>
+    <string name="scheduled_group_audio">Audio</string>
+    <string name="scheduled_boost">Raise media volume</string>
+    <string name="scheduled_boost_off_note">Follows the current media volume.</string>
+    <string name="scheduled_boost_off_risk">If media volume is 0, playback starts but you hear nothing.</string>
+    <string name="scheduled_boost_on_note">Raises the system media volume to the target on start, restores it after playback stops.</string>
+    <string name="scheduled_boost_on_risk">Temporarily affects other apps. Not applied if blocked by Do Not Disturb or system policy.</string>
+    <string name="scheduled_boost_target">Target volume</string>
+    <string name="scheduled_boost_current">Current media volume %1$d%%</string>
+    <string name="scheduled_boost_current_unknown">Current media volume unavailable</string>
+    <string name="scheduled_create">Create alarm</string>
+    <string name="scheduled_create_locked">Select a work before creating</string>
 </resources>

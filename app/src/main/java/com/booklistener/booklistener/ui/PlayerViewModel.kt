@@ -399,6 +399,12 @@ class PlayerViewModel @JvmOverloads constructor(
     private val _scheduledLastRun = MutableStateFlow(alarmStore.lastRun())
     val scheduledLastRun: StateFlow<ScheduledPlaybackLastRun?> = _scheduledLastRun.asStateFlow()
 
+    /** 当前系统媒体音量百分比（音量子页的参照值）；固定音量设备为 null */
+    private val _mediaVolumePercent = MutableStateFlow(
+        com.booklistener.player.VolumeBoostController.currentPercent(getApplication())
+    )
+    val mediaVolumePercent: StateFlow<Int?> = _mediaVolumePercent.asStateFlow()
+
     /** 进入页面时刷新：授权状态、通知开关、闹钟列表、下次触发、可选作品 */
     fun refreshScheduledState() {
         _exactAlarmGranted.value = ScheduledPlaybackScheduler.canScheduleExact(getApplication())
@@ -406,15 +412,20 @@ class PlayerViewModel @JvmOverloads constructor(
             androidx.core.app.NotificationManagerCompat.from(getApplication()).areNotificationsEnabled()
         _scheduledAlarms.value = alarmStore.load().sortedBy { it.hour * 60 + it.minute }
         _scheduledLastRun.value = alarmStore.lastRun()
+        _mediaVolumePercent.value = com.booklistener.player.VolumeBoostController.currentPercent(getApplication())
         publishNextTrigger()
         loadScheduledWorks()
     }
 
-    /** 新建一条闹钟（默认 07:00、未选作品、未启用），返回新 id 供 UI 直接进编辑页 */
-    fun addScheduledAlarm(): Long {
+    /**
+     * 新建页提交（v2.2.30）：创建即启用——新建页只有选了作品才能提交，
+     * 所以不存在"建了一条却听不了的半成品"。id 由存储取号，不复用。
+     */
+    fun createScheduledAlarm(alarm: ScheduledAlarm): Long {
         val id = alarmStore.newId()
-        val alarm = ScheduledAlarm(id = id, enabled = false)
-        alarmStore.upsert(alarm)
+        val created = alarm.copy(id = id, enabled = alarm.workId != null, invalid = false)
+        alarmStore.upsert(created)
+        if (created.enabled) ScheduledPlaybackScheduler.schedule(getApplication(), created)
         refreshScheduledState()
         return id
     }

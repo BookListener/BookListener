@@ -132,6 +132,7 @@ object PlaybackController {
         positionTicker?.cancel()
         fadeJob?.cancel()
         sleepTimer.cancelAll()
+        VolumeBoostController.restore()
         player.removeListener(playerListener)
         if (this.player === player) this.player = null
         _state.value = PlaybackState()
@@ -140,6 +141,8 @@ object PlaybackController {
 
     /** 常规播放入队：从 startIndex 开始并立即播放；ownerId=null 表示不属于任何已添加条目队列 */
     fun setQueue(items: List<PlayableItem>, startIndex: Int, ownerId: String? = null) {
+        // 用户主动播别的内容 = 接管播放，定时播放的音量补偿到此为止
+        VolumeBoostController.restore()
         queueOwnerId = ownerId
         val p = player
         if (p == null) {
@@ -154,6 +157,7 @@ object PlaybackController {
      * 用户点击播放后再开始（从记录位置续播）。
      */
     fun prepareFolder(items: List<PlayableItem>, startIndex: Int, startPositionMs: Long, ownerId: String? = null) {
+        VolumeBoostController.restore()
         queueOwnerId = ownerId
         val p = player
         if (p == null) {
@@ -298,6 +302,8 @@ object PlaybackController {
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             _state.update { it.copy(isPlaying = isPlaying) }
+            // v2.2.30：定时播放的音量补偿在"停止出声"这一刻收回（暂停/播完/被中断都算）
+            if (!isPlaying) VolumeBoostController.restore()
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {

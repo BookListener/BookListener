@@ -61,13 +61,20 @@ object PlaybackLauncher {
         // 于是到点静默失败。统一切主线程执行入队/起播。
         return withContext(Dispatchers.Main) {
             runCatching {
+                // 音量补偿（v2.2.30）：必须在出第一声之前把流音量抬到位，否则渐入的头几秒
+                // 是在"静音"上做渐入，用户只会听到半路突然出现的声音。
+                if (alarm.boostEnabled) {
+                    VolumeBoostController.restoreStale(context)
+                    VolumeBoostController.apply(context, alarm.boostTargetPercent)
+                }
                 PlaybackController.startScheduledQueue(
                     items = playable,
                     startIndex = planQueue.startIndex,
                     startPositionMs = planQueue.startPositionMs,
                     ownerId = planQueue.ownerId,
                     fadeInSeconds = alarm.fadeInSeconds,
-                    volumeCapPercent = alarm.volumeCapPercent
+                    // 补偿开启时幅度按 100%（流音量已被抬高到目标）；关闭时沿用相对上限
+                    volumeCapPercent = if (alarm.boostEnabled) 100 else alarm.volumeCapPercent
                 )
             }.onFailure { AppLog.e("startScheduledQueue failed", it) }
         }

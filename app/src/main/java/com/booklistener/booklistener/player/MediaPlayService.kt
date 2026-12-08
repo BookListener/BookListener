@@ -57,6 +57,8 @@ class MediaPlayService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
+        // 进程上次被杀时可能把媒体音量停在补偿后的值，服务起来先还原
+        VolumeBoostController.restoreStale(this)
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         createNotificationChannel()
         val player = buildPlayer()
@@ -157,6 +159,7 @@ class MediaPlayService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        VolumeBoostController.restore()
         notificationJob?.cancel()
         mediaSession?.player?.let { PlaybackController.detach(it) }
         audioFocusRequest?.let { audioManager?.abandonAudioFocusRequest(it) }

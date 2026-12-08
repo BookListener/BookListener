@@ -21,7 +21,12 @@ data class ScheduledAlarm(
     val workId: Long? = null,
     val startMode: ScheduledStartMode = ScheduledStartMode.RESUME,
     val fadeInSeconds: Int = 3,
-    val volumeCapPercent: Int = 40,
+    /** 关闭音量补偿时的相对上限（占当前媒体流音量的比例）；补偿开启时固定用 100% */
+    val volumeCapPercent: Int = 100,
+    /** v2.2.30：媒体音量为 0 时是否把系统媒体音量提升到 [boostTargetPercent] */
+    val boostEnabled: Boolean = false,
+    /** 补偿目标：占媒体流最大值的百分比（10–100） */
+    val boostTargetPercent: Int = 60,
     /** 指向的作品在到点时已不存在（闹钟保留，由用户决定改或删） */
     val invalid: Boolean = false
 ) {
@@ -34,7 +39,8 @@ data class ScheduledAlarm(
         hour = hour.coerceIn(0, 23),
         minute = minute.coerceIn(0, 59),
         fadeInSeconds = fadeInSeconds.coerceIn(0, 10),
-        volumeCapPercent = volumeCapPercent.coerceIn(10, 100)
+        volumeCapPercent = volumeCapPercent.coerceIn(10, 100),
+        boostTargetPercent = boostTargetPercent.coerceIn(10, 100)
     )
 }
 
@@ -126,7 +132,9 @@ class ScheduledAlarmStore(context: Context) {
                         ScheduledStartMode.RESUME
                     },
                     fadeInSeconds = o.optInt("fade", 3),
-                    volumeCapPercent = o.optInt("cap", 40),
+                    volumeCapPercent = o.optInt("cap", 100),
+                    boostEnabled = o.optBoolean("boost", false),
+                    boostTargetPercent = o.optInt("boostTarget", 60),
                     invalid = o.optBoolean("invalid", false)
                 ).normalized()
             )
@@ -143,6 +151,8 @@ class ScheduledAlarmStore(context: Context) {
         .put("startMode", a.startMode.name)
         .put("fade", a.fadeInSeconds)
         .put("cap", a.volumeCapPercent)
+        .put("boost", a.boostEnabled)
+        .put("boostTarget", a.boostTargetPercent)
         .put("invalid", a.invalid)
 
     /** 旧版单条计划 → 第一条闹钟；只在首次读取时执行 */
@@ -162,6 +172,8 @@ class ScheduledAlarmStore(context: Context) {
                     },
                     fadeInSeconds = prefs.getInt(LEGACY_KEY_FADE, 3),
                     volumeCapPercent = prefs.getInt(LEGACY_KEY_VOLUME_CAP, 40),
+                    boostEnabled = false,
+                    boostTargetPercent = 60,
                     invalid = prefs.getBoolean(LEGACY_KEY_INVALID, false)
                 ).normalized()
             )
