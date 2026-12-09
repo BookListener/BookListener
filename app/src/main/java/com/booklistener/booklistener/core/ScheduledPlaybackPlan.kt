@@ -8,6 +8,36 @@ import org.json.JSONObject
 enum class ScheduledStartMode { RESUME, FIRST }
 
 /**
+ * 重复规则（v2.2.32）：位掩码，bit0 = 周一 … bit6 = 周日；**0 表示"只响一次"**。
+ *
+ * 为什么 0 当"仅一次"而不是"哪天都不选"：日历上"一个都不选"本身就是无效状态，
+ * 用它承载"只响一次"可以少一个布尔字段，也天然兼容老数据（老数据是每天响 → 全位）。
+ */
+object ScheduledRepeat {
+
+    const val ALL_DAYS = 0x7F
+
+    fun isOnce(days: Int): Boolean = days == 0
+
+    /** ISO 星期（周一=1 … 周日=7） */
+    fun isoDays(days: Int): List<Int> = (1..7).filter { (days and bit(it)) != 0 }
+
+    fun bit(isoDay: Int): Int = 1 shl (isoDay - 1)
+
+    /** 该 ISO 星期是否命中；"仅一次"不限制星期 */
+    fun matches(days: Int, isoDay: Int): Boolean = days == 0 || (days and bit(isoDay)) != 0
+
+    /** java.util.Calendar.DAY_OF_WEEK（周日=1）→ ISO（周一=1） */
+    fun isoFromCalendarDow(dow: Int): Int = if (dow == java.util.Calendar.SUNDAY) 7 else dow - 1
+
+    fun summaryKey(days: Int): String = when {
+        days == 0 -> "once"
+        days == ALL_DAYS -> "daily"
+        else -> "custom"
+    }
+}
+
+/**
  * 一条定时播放闹钟（v2.2.29 起支持多条）。
  *
  * 每条的归属仍是 works 作品（workId）——播放与队列的归属维度是 workId，不绑文件夹条目/内容文件；
@@ -27,6 +57,8 @@ data class ScheduledAlarm(
     val boostEnabled: Boolean = false,
     /** 补偿目标：占媒体流最大值的百分比（10–100） */
     val boostTargetPercent: Int = 60,
+    /** v2.2.32 重复规则：bit0 周一 … bit6 周日；0 = 只响一次（见 [ScheduledRepeat]） */
+    val repeatDays: Int = ScheduledRepeat.ALL_DAYS,
     /** 指向的作品在到点时已不存在（闹钟保留，由用户决定改或删） */
     val invalid: Boolean = false
 ) {
@@ -40,7 +72,8 @@ data class ScheduledAlarm(
         minute = minute.coerceIn(0, 59),
         fadeInSeconds = FadeCurve.normalizeSeconds(fadeInSeconds),
         volumeCapPercent = volumeCapPercent.coerceIn(10, 100),
-        boostTargetPercent = boostTargetPercent.coerceIn(10, 100)
+        boostTargetPercent = boostTargetPercent.coerceIn(10, 100),
+        repeatDays = repeatDays.coerceIn(0, ScheduledRepeat.ALL_DAYS)
     )
 }
 
@@ -135,6 +168,7 @@ class ScheduledAlarmStore(context: Context) {
                     volumeCapPercent = o.optInt("cap", 100),
                     boostEnabled = o.optBoolean("boost", false),
                     boostTargetPercent = o.optInt("boostTarget", 60),
+                    repeatDays = o.optInt("repeat", ScheduledRepeat.ALL_DAYS),
                     invalid = o.optBoolean("invalid", false)
                 ).normalized()
             )
@@ -153,6 +187,7 @@ class ScheduledAlarmStore(context: Context) {
         .put("cap", a.volumeCapPercent)
         .put("boost", a.boostEnabled)
         .put("boostTarget", a.boostTargetPercent)
+        .put("repeat", a.repeatDays)
         .put("invalid", a.invalid)
 
     /** 旧版单条计划 → 第一条闹钟；只在首次读取时执行 */
@@ -174,6 +209,7 @@ class ScheduledAlarmStore(context: Context) {
                     volumeCapPercent = prefs.getInt(LEGACY_KEY_VOLUME_CAP, 40),
                     boostEnabled = false,
                     boostTargetPercent = 60,
+                    repeatDays = ScheduledRepeat.ALL_DAYS,
                     invalid = prefs.getBoolean(LEGACY_KEY_INVALID, false)
                 ).normalized()
             )
@@ -207,13 +243,24 @@ class ScheduledAlarmStore(context: Context) {
  * 纯计算、无 Android 依赖；被调度器与「下次触发」展示共用。
  */
 object ScheduledPlaybackTime {
-    fun nextTriggerAt(nowMs: Long, hour: Int, minute: Int): Long {
+    /** 下一次触发：按 [repeatDays] 跳过不响的日子；"仅一次"取最近的一次时刻 */
+    fun nextTriggerAt(nowMs: Long, hour: Int, minute: Int, repeatDays: Int = ScheduledRepeat.ALL_DAYS): Long {
         val cal = java.util.Calendar.getInstance()
         cal.timeInMillis = nowMs
         cal.set(java.util.Calendar.HOUR_OF_DAY, hour)
         cal.set(java.util.Calendar.MINUTE, minute)
         cal.set(java.util.Calendar.SECOND, 0)
         cal.set(java.util.Calendar.MILLISECOND, 0)
+        if (repeatDays != 0) {
+            // 最多往后找 7 天，必然覆盖整周
+            for (offset in 0..7) {
+                val candidate = cal.timeInMillis + offset * DAY_MS
+                if (candidate <= nowMs) continue
+                val c = java.util.Calendar.getInstance().apply { timeInMillis = candidate }
+                val iso = ScheduledRepeat.isoFromCalendarDow(c.get(java.util.Calendar.DAY_OF_WEEK))
+                if (ScheduledRepeat.matches(repeatDays, iso)) return candidate
+            }
+        }
         var at = cal.timeInMillis
         if (at <= nowMs) {
             cal.add(java.util.Calendar.DAY_OF_YEAR, 1)
@@ -222,8 +269,10 @@ object ScheduledPlaybackTime {
         return at
     }
 
+    private const val DAY_MS = 24L * 60L * 60L * 1000L
+
     /** 多条闹钟里最近的一次触发；没有可用的返回 null */
     fun nextAcross(alarms: List<ScheduledAlarm>, nowMs: Long): Long? =
         alarms.filter { it.enabled && it.hasTarget }
-            .minOfOrNull { nextTriggerAt(nowMs, it.hour, it.minute) }
+            .minOfOrNull { nextTriggerAt(nowMs, it.hour, it.minute, it.repeatDays) }
 }

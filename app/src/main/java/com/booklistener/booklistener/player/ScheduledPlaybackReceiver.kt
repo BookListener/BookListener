@@ -11,7 +11,9 @@ import androidx.core.app.NotificationCompat
 import com.booklistener.MainActivity
 import com.booklistener.R
 import com.booklistener.core.AppLog
+import com.booklistener.core.ScheduledAlarm
 import com.booklistener.core.ScheduledAlarmStore
+import com.booklistener.core.ScheduledRepeat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -63,6 +65,12 @@ class ScheduledPlaybackReceiver : BroadcastReceiver() {
         }
     }
 
+    /** 一次性闹钟用完即关：落库 enabled=false 并撤销可能残留的闹钟 */
+    private fun disableOnce(context: Context, store: ScheduledAlarmStore, alarm: ScheduledAlarm) {
+        store.upsert(alarm.copy(enabled = false))
+        ScheduledPlaybackScheduler.cancel(context, alarm.id)
+    }
+
     private suspend fun handleFire(context: Context, alarmId: Long, triggerAt: Long) {
         val store = ScheduledAlarmStore(context)
         val alarm = store.find(alarmId) ?: return
@@ -70,12 +78,14 @@ class ScheduledPlaybackReceiver : BroadcastReceiver() {
             ScheduledPlaybackScheduler.cancel(context, alarmId)
             return
         }
-        // 先把这一条的下一次排上，避免本次异常导致链条断掉
-        ScheduledPlaybackScheduler.schedule(context, alarm)
+        // "只响一次"的闹钟不再排下一次；循环闹钟先把下一次排上，避免本次异常导致链条断掉
+        val once = ScheduledRepeat.isOnce(alarm.repeatDays)
+        if (!once) ScheduledPlaybackScheduler.schedule(context, alarm)
 
         val now = System.currentTimeMillis()
         if (triggerAt > 0L && now - triggerAt > MISSED_GRACE_MS) {
             store.recordLastRun(now, false, ResultCode.MISSED)
+            if (once) disableOnce(context, store, alarm)
             notify(
                 context, notifId(NOTIF_MISSED_BASE, alarmId),
                 title = context.getString(R.string.scheduled_missed_title),
@@ -100,6 +110,8 @@ class ScheduledPlaybackReceiver : BroadcastReceiver() {
             AppLog.d("scheduled playback started: alarm=$alarmId")
             store.recordLastRun(now, true, null)
             if (alarm.invalid) store.upsert(alarm.copy(invalid = false))
+            // 一次性闹钟响过就自动关闭，避免"只响一次"变成每天响
+            if (once) disableOnce(context, store, alarm)
         } catch (t: Throwable) {
             AppLog.e("scheduled playback failed: alarm=$alarmId", t)
             val fgsBlocked = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&

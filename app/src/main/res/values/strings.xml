@@ -258,4 +258,17 @@
     <string name="scheduled_fade_30">30 s</string>
     <string name="scheduled_fade_60">1 min</string>
     <string name="scheduled_fade_120">2 min</string>
+    <string name="scheduled_repeat">Repeat</string>
+    <string name="scheduled_repeat_once">Once</string>
+    <string name="scheduled_repeat_once_desc">Plays once, then turns itself off.</string>
+    <string name="scheduled_repeat_daily">Every day</string>
+    <string name="scheduled_repeat_hint">Pick the days it should play. Leave all off to play once.</string>
+    <string name="scheduled_wd_1">Mon</string>
+    <string name="scheduled_wd_2">Tue</string>
+    <string name="scheduled_wd_3">Wed</string>
+    <string name="scheduled_wd_4">Thu</string>
+    <string name="scheduled_wd_5">Fri</string>
+    <string name="scheduled_wd_6">Sat</string>
+    <string name="scheduled_wd_7">Sun</string>
+    <string name="scheduled_repeat_confirm">Done</string>
 </resources>

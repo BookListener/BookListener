@@ -6,6 +6,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.core.os.LocaleListCompat
 import com.booklistener.R
 import com.booklistener.core.AlbumSummary
+import com.booklistener.core.ScheduledRepeat
 import com.booklistener.ui.icons.AppIcons
 
 import androidx.activity.compose.BackHandler
@@ -722,6 +723,11 @@ private fun ScheduledPlaybackScreen(viewModel: PlayerViewModel, onBack: () -> Un
                                     color = if (alarm.invalid) MaterialTheme.colorScheme.error
                                     else MaterialTheme.colorScheme.onSurfaceVariant
                                 )
+                                Text(
+                                    text = repeatSummary(alarm.repeatDays),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                             Switch(
                                 checked = alarm.enabled,
@@ -869,6 +875,8 @@ private fun ScheduledAlarmAddScreen(viewModel: PlayerViewModel, onBack: () -> Un
     var boost by remember { mutableStateOf(false) }
     var target by remember { mutableIntStateOf(60) }
     var fade by remember { mutableIntStateOf(com.booklistener.core.FadeCurve.DEFAULT_SECONDS) }
+    var repeatDays by remember { mutableIntStateOf(ScheduledRepeat.ALL_DAYS) }
+    var showRepeat by remember { mutableStateOf(false) }
     var pickingWork by remember { mutableStateOf(false) }
     var showTimePicker by remember { mutableStateOf(false) }
 
@@ -905,6 +913,8 @@ private fun ScheduledAlarmAddScreen(viewModel: PlayerViewModel, onBack: () -> Un
 
         SettingsGroupCard(title = stringResource(R.string.scheduled_group_trigger)) {
             AlarmTimeRow(hour = hour, minute = minute, onClick = { showTimePicker = true })
+            HorizontalDivider()
+            AlarmRepeatRow(days = repeatDays, onClick = { showRepeat = true })
         }
 
         SettingsGroupCard(title = stringResource(R.string.scheduled_group_content)) {
@@ -940,7 +950,8 @@ private fun ScheduledAlarmAddScreen(viewModel: PlayerViewModel, onBack: () -> Un
                         startMode = startMode,
                         boostEnabled = boost,
                         boostTargetPercent = target,
-                        fadeInSeconds = fade
+                        fadeInSeconds = fade,
+                        repeatDays = repeatDays
                     )
                 )
                 onBack()
@@ -961,6 +972,17 @@ private fun ScheduledAlarmAddScreen(viewModel: PlayerViewModel, onBack: () -> Un
                 modifier = Modifier.padding(horizontal = 16.dp)
             )
         }
+    }
+
+    if (showRepeat) {
+        RepeatDayDialog(
+            days = repeatDays,
+            onDismiss = { showRepeat = false },
+            onConfirm = { days ->
+                repeatDays = days
+                showRepeat = false
+            }
+        )
     }
 
     if (showTimePicker) {
@@ -992,6 +1014,7 @@ private fun ScheduledAlarmEditScreen(
     val lastRun by viewModel.scheduledLastRun.collectAsStateWithLifecycle()
     var pickingWork by remember { mutableStateOf(false) }
     var showTimePicker by remember { mutableStateOf(false) }
+    var showRepeat by remember { mutableStateOf(false) }
 
     if (pickingWork) {
         BackHandler(onBack = { pickingWork = false })
@@ -1020,6 +1043,8 @@ private fun ScheduledAlarmEditScreen(
 
         SettingsGroupCard(title = stringResource(R.string.scheduled_group_trigger)) {
             AlarmTimeRow(hour = alarm.hour, minute = alarm.minute, onClick = { showTimePicker = true })
+            HorizontalDivider()
+            AlarmRepeatRow(days = alarm.repeatDays, onClick = { showRepeat = true })
             HorizontalDivider()
             Row(
                 modifier = Modifier
@@ -1135,6 +1160,17 @@ private fun ScheduledAlarmEditScreen(
         }
     }
 
+    if (showRepeat) {
+        RepeatDayDialog(
+            days = alarm.repeatDays,
+            onDismiss = { showRepeat = false },
+            onConfirm = { days ->
+                viewModel.updateScheduledAlarm(alarm.copy(repeatDays = days))
+                showRepeat = false
+            }
+        )
+    }
+
     if (showTimePicker) {
         TimeWheelDialog(
             hour = alarm.hour,
@@ -1248,6 +1284,135 @@ private fun AlarmTimeRow(hour: Int, minute: Int, onClick: () -> Unit) {
             modifier = Modifier.padding(start = 4.dp)
         )
     }
+}
+
+/** 星期名（ISO 1..7） */
+@Composable
+private fun weekdayName(isoDay: Int): String = when (isoDay) {
+    1 -> stringResource(R.string.scheduled_wd_1)
+    2 -> stringResource(R.string.scheduled_wd_2)
+    3 -> stringResource(R.string.scheduled_wd_3)
+    4 -> stringResource(R.string.scheduled_wd_4)
+    5 -> stringResource(R.string.scheduled_wd_5)
+    6 -> stringResource(R.string.scheduled_wd_6)
+    else -> stringResource(R.string.scheduled_wd_7)
+}
+
+/** 重复规则摘要：仅一次 / 每天 / 周一、周三 */
+@Composable
+private fun repeatSummary(days: Int): String = when {
+    ScheduledRepeat.isOnce(days) -> stringResource(R.string.scheduled_repeat_once)
+    days == ScheduledRepeat.ALL_DAYS -> stringResource(R.string.scheduled_repeat_daily)
+    else -> {
+        // joinToString 的 lambda 不是 composable 上下文，这里用普通循环拼
+        val sb = StringBuilder()
+        for (iso in ScheduledRepeat.isoDays(days)) {
+            if (sb.isNotEmpty()) sb.append("、")
+            sb.append(weekdayName(iso))
+        }
+        sb.toString()
+    }
+}
+
+/** 重复行：整行可点，右侧摘要 + 箭头 */
+@Composable
+private fun AlarmRepeatRow(days: Int, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = stringResource(R.string.scheduled_repeat),
+            style = MaterialTheme.typography.bodyLarge,
+            modifier = Modifier.weight(1f)
+        )
+        Text(
+            text = repeatSummary(days),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.primary
+        )
+        Icon(
+            imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+            contentDescription = null,
+            modifier = Modifier.padding(start = 4.dp)
+        )
+    }
+}
+
+/**
+ * 重复日期选择弹窗（v2.2.32）：7 个星期开关 + 一个"仅一次"。
+ * 都不选 = 仅一次（见 [ScheduledRepeat]）；选中任一天则切到每周模式。
+ */
+@Composable
+private fun RepeatDayDialog(
+    days: Int,
+    onDismiss: () -> Unit,
+    onConfirm: (Int) -> Unit
+) {
+    var draft by remember(days) { mutableIntStateOf(days) }
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = {
+            TextButton(onClick = { onConfirm(draft) }) {
+                Text(stringResource(R.string.scheduled_repeat_confirm))
+            }
+        },
+        title = { Text(stringResource(R.string.scheduled_repeat), style = MaterialTheme.typography.titleMedium) },
+        text = {
+            Column {
+                Text(
+                    text = stringResource(R.string.scheduled_repeat_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Column(modifier = Modifier.padding(top = 12.dp)) {
+                    androidx.compose.material3.FilterChip(
+                        selected = ScheduledRepeat.isOnce(draft),
+                        onClick = { draft = 0 },
+                        label = { Text(stringResource(R.string.scheduled_repeat_once)) }
+                    )
+                    Text(
+                        text = stringResource(R.string.scheduled_repeat_once_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(bottom = 8.dp)
+                    )
+                    // 7 天分两行排：4 + 3，窄屏也不挤
+                    listOf(1..4, 5..7).forEach { range ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            range.forEach { iso ->
+                                androidx.compose.material3.FilterChip(
+                                    selected = !ScheduledRepeat.isOnce(draft) && (draft and ScheduledRepeat.bit(iso)) != 0,
+                                    onClick = {
+                                        val bit = ScheduledRepeat.bit(iso)
+                                        draft = when {
+                                            // "每天"时点某一天 = 只要这一天（而不是把它从七天里去掉）
+                                            draft == ScheduledRepeat.ALL_DAYS -> bit
+                                            else -> {
+                                                val next = draft xor bit
+                                                // 全关 → 回到"仅一次"
+                                                if (next == 0) 0 else next
+                                            }
+                                        }
+                                    },
+                                    label = { Text(weekdayName(iso), style = MaterialTheme.typography.bodySmall) }
+                                )
+                            }
+                        }
+                    }
+                }
+                Text(
+                    text = repeatSummary(draft),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(top = 8.dp)
+                )
+            }
+        }
+    )
 }
 
 /** 作品行：标题 + 当前作品名 + 箭头 */

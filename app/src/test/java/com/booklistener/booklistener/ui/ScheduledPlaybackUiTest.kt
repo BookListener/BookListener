@@ -117,6 +117,37 @@ class ScheduledPlaybackUiTest {
     }
 
     @Test
+    fun repeatRow_opensDayDialog_andPicksWeekday() {
+        val vm = newViewModel()
+        vm.createScheduledAlarm(ScheduledAlarm(id = 0L, hour = 7, minute = 0, workId = 1L))
+        openScheduled(vm)
+        composeRule.onNodeWithText("07:00").performClick()
+
+        // 默认每天；点开弹窗改成周一
+        composeRule.onNodeWithText("Every day").performClick()
+        composeRule.onNodeWithText("Pick the days it should play. Leave all off to play once.").assertIsDisplayed()
+        composeRule.onNodeWithText("Mon").performClick()
+        composeRule.onNodeWithText("Done").performClick()
+
+        // 清单与编辑页都反映"周一"
+        composeRule.onNodeWithText("Mon").assertExists()
+    }
+
+    @Test
+    fun repeatDialog_onceChipMeansPlayOnce() {
+        val vm = newViewModel()
+        vm.createScheduledAlarm(ScheduledAlarm(id = 0L, hour = 7, minute = 0, workId = 1L))
+        openScheduled(vm)
+        composeRule.onNodeWithText("07:00").performClick()
+
+        composeRule.onNodeWithText("Every day").performClick()
+        composeRule.onNodeWithText("Once").performClick()
+        composeRule.onNodeWithText("Done").performClick()
+
+        composeRule.onNodeWithText("Once").assertExists()
+    }
+
+    @Test
     fun deleteAlarm_returnsToEmptyState() {
         val vm = newViewModel()
         vm.createScheduledAlarm(ScheduledAlarm(id = 0L, hour = 7, minute = 0, workId = 1L))

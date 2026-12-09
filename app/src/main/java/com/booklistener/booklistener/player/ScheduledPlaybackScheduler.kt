@@ -62,7 +62,7 @@ object ScheduledPlaybackScheduler {
             cancel(context, alarm.id)
             return null
         }
-        val triggerAt = ScheduledPlaybackTime.nextTriggerAt(System.currentTimeMillis(), alarm.hour, alarm.minute)
+        val triggerAt = ScheduledPlaybackTime.nextTriggerAt(System.currentTimeMillis(), alarm.hour, alarm.minute, alarm.repeatDays)
         val pi = fireIntent(context, alarm.id, triggerAt)
         if (canScheduleExact(context)) {
             val show = PendingIntent.getActivity(
