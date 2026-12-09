@@ -252,4 +252,10 @@
     <string name="scheduled_boost_current_unknown">Current media volume unavailable</string>
     <string name="scheduled_create">Create alarm</string>
     <string name="scheduled_create_locked">Select a work before creating</string>
+    <string name="scheduled_fade">Fade-in</string>
+    <string name="scheduled_fade_note">Volume ramps up slowly after start; shorter means it gets loud sooner.</string>
+    <string name="scheduled_fade_10">10 s</string>
+    <string name="scheduled_fade_30">30 s</string>
+    <string name="scheduled_fade_60">1 min</string>
+    <string name="scheduled_fade_120">2 min</string>
 </resources>

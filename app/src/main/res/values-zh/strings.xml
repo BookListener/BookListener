@@ -252,4 +252,10 @@
     <string name="scheduled_boost_current_unknown">读不到当前系统媒体音量</string>
     <string name="scheduled_create">创建闹钟</string>
     <string name="scheduled_create_locked">选择作品后才能创建</string>
+    <string name="scheduled_fade">渐入时长</string>
+    <string name="scheduled_fade_note">起播后音量慢慢爬升；越短越快变响。</string>
+    <string name="scheduled_fade_10">10 秒</string>
+    <string name="scheduled_fade_30">30 秒</string>
+    <string name="scheduled_fade_60">1 分钟</string>
+    <string name="scheduled_fade_120">2 分钟</string>
 </resources>

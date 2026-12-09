@@ -868,6 +868,7 @@ private fun ScheduledAlarmAddScreen(viewModel: PlayerViewModel, onBack: () -> Un
     var startMode by remember { mutableStateOf(com.booklistener.core.ScheduledStartMode.RESUME) }
     var boost by remember { mutableStateOf(false) }
     var target by remember { mutableIntStateOf(60) }
+    var fade by remember { mutableIntStateOf(com.booklistener.core.FadeCurve.DEFAULT_SECONDS) }
     var pickingWork by remember { mutableStateOf(false) }
     var showTimePicker by remember { mutableStateOf(false) }
 
@@ -920,8 +921,10 @@ private fun ScheduledAlarmAddScreen(viewModel: PlayerViewModel, onBack: () -> Un
                 boost = boost,
                 target = target,
                 mediaVolume = mediaVolume,
+                fadeSeconds = fade,
                 onBoost = { boost = it },
-                onTarget = { target = it }
+                onTarget = { target = it },
+                onFade = { fade = it }
             )
         }
 
@@ -936,7 +939,8 @@ private fun ScheduledAlarmAddScreen(viewModel: PlayerViewModel, onBack: () -> Un
                         workId = workId,
                         startMode = startMode,
                         boostEnabled = boost,
-                        boostTargetPercent = target
+                        boostTargetPercent = target,
+                        fadeInSeconds = fade
                     )
                 )
                 onBack()
@@ -1064,8 +1068,10 @@ private fun ScheduledAlarmEditScreen(
                 boost = alarm.boostEnabled,
                 target = alarm.boostTargetPercent,
                 mediaVolume = mediaVolume,
+                fadeSeconds = alarm.fadeInSeconds,
                 onBoost = { viewModel.updateScheduledAlarm(alarm.copy(boostEnabled = it)) },
-                onTarget = { viewModel.updateScheduledAlarm(alarm.copy(boostTargetPercent = it)) }
+                onTarget = { viewModel.updateScheduledAlarm(alarm.copy(boostTargetPercent = it)) },
+                onFade = { viewModel.updateScheduledAlarm(alarm.copy(fadeInSeconds = it)) }
             )
             HorizontalDivider()
             // 立即试听：走与到点完全相同的链路，只是不等闹钟
@@ -1320,8 +1326,10 @@ private fun AlarmAudioRows(
     boost: Boolean,
     target: Int,
     mediaVolume: Int?,
+    fadeSeconds: Int,
     onBoost: (Boolean) -> Unit,
-    onTarget: (Int) -> Unit
+    onTarget: (Int) -> Unit,
+    onFade: (Int) -> Unit
 ) {
     Row(
         modifier = Modifier
@@ -1396,6 +1404,34 @@ private fun AlarmAudioRows(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(bottom = 12.dp)
         )
+    }
+    HorizontalDivider(modifier = Modifier.padding(top = 8.dp))
+    // 渐入时长：与补偿开关无关，两种状态下都生效
+    Text(
+        text = stringResource(R.string.scheduled_fade),
+        style = MaterialTheme.typography.bodyLarge,
+        modifier = Modifier.padding(top = 14.dp)
+    )
+    Text(
+        text = stringResource(R.string.scheduled_fade_note),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(top = 2.dp, bottom = 8.dp)
+    )
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 12.dp)) {
+        com.booklistener.core.FadeCurve.ALLOWED_SECONDS.forEach { seconds ->
+            val label = when (seconds) {
+                10 -> stringResource(R.string.scheduled_fade_10)
+                30 -> stringResource(R.string.scheduled_fade_30)
+                60 -> stringResource(R.string.scheduled_fade_60)
+                else -> stringResource(R.string.scheduled_fade_120)
+            }
+            androidx.compose.material3.FilterChip(
+                selected = fadeSeconds == seconds,
+                onClick = { onFade(seconds) },
+                label = { Text(label, style = MaterialTheme.typography.bodySmall) }
+            )
+        }
     }
 }
 

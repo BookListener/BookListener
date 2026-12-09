@@ -20,7 +20,7 @@ data class ScheduledAlarm(
     val minute: Int = 0,
     val workId: Long? = null,
     val startMode: ScheduledStartMode = ScheduledStartMode.RESUME,
-    val fadeInSeconds: Int = 3,
+    val fadeInSeconds: Int = FadeCurve.DEFAULT_SECONDS,
     /** 关闭音量补偿时的相对上限（占当前媒体流音量的比例）；补偿开启时固定用 100% */
     val volumeCapPercent: Int = 100,
     /** v2.2.30：媒体音量为 0 时是否把系统媒体音量提升到 [boostTargetPercent] */
@@ -38,7 +38,7 @@ data class ScheduledAlarm(
     fun normalized(): ScheduledAlarm = copy(
         hour = hour.coerceIn(0, 23),
         minute = minute.coerceIn(0, 59),
-        fadeInSeconds = fadeInSeconds.coerceIn(0, 10),
+        fadeInSeconds = FadeCurve.normalizeSeconds(fadeInSeconds),
         volumeCapPercent = volumeCapPercent.coerceIn(10, 100),
         boostTargetPercent = boostTargetPercent.coerceIn(10, 100)
     )
@@ -131,7 +131,7 @@ class ScheduledAlarmStore(context: Context) {
                     } else {
                         ScheduledStartMode.RESUME
                     },
-                    fadeInSeconds = o.optInt("fade", 3),
+                    fadeInSeconds = FadeCurve.normalizeSeconds(o.optInt("fade", FadeCurve.DEFAULT_SECONDS)),
                     volumeCapPercent = o.optInt("cap", 100),
                     boostEnabled = o.optBoolean("boost", false),
                     boostTargetPercent = o.optInt("boostTarget", 60),
@@ -170,7 +170,7 @@ class ScheduledAlarmStore(context: Context) {
                     } else {
                         ScheduledStartMode.RESUME
                     },
-                    fadeInSeconds = prefs.getInt(LEGACY_KEY_FADE, 3),
+                    fadeInSeconds = FadeCurve.normalizeSeconds(prefs.getInt(LEGACY_KEY_FADE, FadeCurve.DEFAULT_SECONDS)),
                     volumeCapPercent = prefs.getInt(LEGACY_KEY_VOLUME_CAP, 40),
                     boostEnabled = false,
                     boostTargetPercent = 60,

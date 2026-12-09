@@ -93,7 +93,7 @@ App MUST 使用 `AlarmManager.setAlarmClock` 写入每日计划，并在写入�
 
 ### Requirement: 到点出声策略与音频焦点
 
-到点播放 MUST 以 3 秒音量渐入，幅度上限由音量提升开关决定：开关关时 MUST 不超过当前媒体音量（相对上限默认 100% 且不暴露在 UI），开关开时 MUST 先把系统媒体音量抬到目标百分比再渐入到该流音量满幅。音量补偿 MUST 只改 `STREAM_MUSIC`，MUST NOT 使用 `STREAM_ALARM`、MUST NOT 修改 ringer mode（不突破勿扰与静音模式）。补偿 MUST 可还原：停止出声、用户主动接管播放、服务销毁时还原原值；进程被杀留下的残留 MUST 在服务下次启动时兜回。补偿被系统拒绝或设备为固定音量时 MUST 跳过且不影响起播。播放通知 MUST 带"停止"动作。App MUST 响应音频焦点变化：`AUDIOFOCUS_LOSS` / `AUDIOFOCUS_LOSS_TRANSIENT` → 暂停；`AUDIOFOCUS_GAIN` → 不自动恢复播放。焦点申请失败时 MUST NOT 强行出声。
+到点播放 MUST 以渐入方式出声（曲线与档位见「起播渐入曲线与时长档位」）。音量上限由音量提升开关决定：开关关时 MUST 不超过当前媒体音量（相对上限默认 100% 且不暴露在 UI），开关开时 MUST 先把系统媒体音量抬到目标百分比再渐入到该流音量满幅。音量补偿 MUST 只改 `STREAM_MUSIC`，MUST NOT 使用 `STREAM_ALARM`、MUST NOT 修改 ringer mode（不突破勿扰与静音模式）。补偿 MUST 可还原：停止出声、用户主动接管播放、服务销毁时还原原值；进程被杀留下的残留 MUST 在服务下次启动时兜回。补偿被系统拒绝或设备为固定音量时 MUST 跳过且不影响起播。播放通知 MUST 带"停止"动作。App MUST 响应音频焦点变化：`AUDIOFOCUS_LOSS` / `AUDIOFOCUS_LOSS_TRANSIENT` → 暂停；`AUDIOFOCUS_GAIN` → 不自动恢复播放。焦点申请失败时 MUST NOT 强行出声。
 
 #### Scenario: 通话中到点不叠音
 
@@ -103,7 +103,7 @@ App MUST 使用 `AlarmManager.setAlarmClock` 写入每日计划，并在写入�
 #### Scenario: 渐入生效
 
 - **WHEN** 计划到点且焦点申请成功
-- **THEN** 音量在 3 秒内从 0 渐入至上限值，通知同时可一键停止
+- **THEN** 音量在设定时长内由很轻爬到上限值，通知同时可一键停止
 
 #### Scenario: 媒体音量为 0 时仍能出声
 
@@ -115,6 +115,11 @@ App MUST 使用 `AlarmManager.setAlarmClock` 写入每日计划，并在写入�
 
 - **WHEN** 音量提升开关关闭
 - **THEN** 不改动系统媒体音量，媒体音量为 0 时到点会开始播放但听不到声音，编辑页必须常驻该风险提示
+
+#### Scenario: 渐入可被用户打断
+
+- **WHEN** 渐入过程中用户按下音量键
+- **THEN** 渐入立即终止并按目标音量出声，后续不再自动变化
 
 ### Requirement: 定时关闭计时器归属播放层
 
@@ -210,3 +215,17 @@ App MUST 使用 `AlarmManager.setAlarmClock` 写入每日计划，并在写入�
 - **THEN** 只看到"遵循当前媒体音量"与媒体音量为 0 的风险提示，看不到目标音量滑条
 - **WHEN** 用户打开该开关
 - **THEN** 展开目标音量滑条与当前系统媒体音量参照值，风险提示切换为"临时影响其他应用"
+
+### Requirement: 起播渐入曲线与时长档位
+
+渐入时长 MUST 可选 10 秒 / 30 秒 / 1 分钟 / 2 分钟，默认 30 秒；小于 10 秒的历史值 MUST 按默认 30 秒处理。渐入曲线 MUST 前慢后快（1/4 进度不超过目标一成，1/2 进度约三成，85% 进度满幅并保持），MUST NOT 使用线性上升。起点音量 MUST NOT 为 0，MUST 处于可闻但明显偏轻的水平。时长与曲线 MUST 对新建与编辑的每一条闹钟独立生效，MUST 与音量提升开关互不依赖。
+
+#### Scenario: 前慢后快
+
+- **WHEN** 渐入进行到一半时间
+- **THEN** 实际音量约为目标的三成，且低于线性爬升的同期值
+
+#### Scenario: 老数据按新默认
+
+- **WHEN** 读取 v2.2.30 之前保存的闹钟（渐入 3 秒）
+- **THEN** 按 30 秒渐入，不改动其它字段

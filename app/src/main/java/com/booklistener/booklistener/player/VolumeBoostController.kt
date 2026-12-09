@@ -102,6 +102,21 @@ object VolumeBoostController {
     }
 
     /**
+     * 用户是否自己动过音量（当前流音量 ≠ 我们写下去的值）。
+     * 渐入过程中一旦为 true，说明用户接管了音量，渐入必须立刻收手。
+     */
+    fun userAdjusted(context: Context? = null): Boolean {
+        if (!appliedThisProcess) return false
+        val ctx = appContext ?: context?.applicationContext ?: return false
+        val applied = prefs(ctx).getInt(KEY_APPLIED, -1)
+        if (applied < 0) return false
+        val am = audioManager(ctx) ?: return false
+        if (am.isVolumeFixed) return false
+        val current = runCatching { am.getStreamVolume(AudioManager.STREAM_MUSIC) }.getOrNull() ?: return false
+        return current != applied
+    }
+
+    /**
      * 还原上一次进程残留的补偿（进程被杀时来不及 restore）。
      * 本进程已经主动改过音量时跳过——那是正在播放的补偿，不能撤销。
      */

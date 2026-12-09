@@ -109,6 +109,9 @@ class ScheduledPlaybackUiTest {
 
         composeRule.onNodeWithText("Target volume").assertIsDisplayed()
         composeRule.onNodeWithText("60%").assertIsDisplayed()
+        // v2.2.31 渐入时长默认 30 秒，档位常驻（与补偿开关无关）
+        composeRule.onNodeWithText("Fade-in").assertIsDisplayed()
+        composeRule.onNodeWithText("30 s").assertIsDisplayed()
         composeRule.onNodeWithText("If media volume is 0, playback starts but you hear nothing.")
             .assertDoesNotExist()
     }

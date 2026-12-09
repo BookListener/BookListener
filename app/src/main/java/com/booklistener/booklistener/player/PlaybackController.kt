@@ -7,7 +7,9 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import android.net.Uri
+import com.booklistener.core.AppLog
 import com.booklistener.core.AudioItem
+import com.booklistener.core.FadeCurve
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -141,7 +143,8 @@ object PlaybackController {
 
     /** 常规播放入队：从 startIndex 开始并立即播放；ownerId=null 表示不属于任何已添加条目队列 */
     fun setQueue(items: List<PlayableItem>, startIndex: Int, ownerId: String? = null) {
-        // 用户主动播别的内容 = 接管播放，定时播放的音量补偿到此为止
+        // 用户主动播别的内容 = 接管播放，定时播放的音量补偿与渐入到此为止
+        fadeJob?.cancel()
         VolumeBoostController.restore()
         queueOwnerId = ownerId
         val p = player
@@ -157,6 +160,7 @@ object PlaybackController {
      * 用户点击播放后再开始（从记录位置续播）。
      */
     fun prepareFolder(items: List<PlayableItem>, startIndex: Int, startPositionMs: Long, ownerId: String? = null) {
+        fadeJob?.cancel()
         VolumeBoostController.restore()
         queueOwnerId = ownerId
         val p = player
@@ -190,7 +194,12 @@ object PlaybackController {
         fadeIn(fadeInSeconds, volumeCapPercent)
     }
 
-    /** 音量渐入：0 → cap%，步进 100ms；seconds<=0 直接落到目标音量 */
+    /**
+     * 音量渐入：从底噪（[FadeCurve.FADE_START_GAIN]）爬升到 cap%，步进 100ms。
+     *
+     * 曲线用 [FadeCurve]（前慢后快）：线性上升前半段就"到位"，听感仍是突然出声。
+     * 渐入期间用户自己调了音量键 → 立刻收手并落到目标，把音量交还用户。
+     */
     private fun fadeIn(seconds: Int, capPercent: Int) {
         val p = player ?: return
         fadeJob?.cancel()
@@ -199,14 +208,21 @@ object PlaybackController {
             p.volume = target
             return
         }
-        p.volume = 0f
+        val totalMs = seconds * 1000
         val steps = (seconds * 10).coerceAtLeast(1)
+        p.volume = target * FadeCurve.FADE_START_GAIN
         fadeJob = scope.launch {
             for (i in 1..steps) {
-                p.volume = target * i / steps
+                if (VolumeBoostController.userAdjusted()) {
+                    p.volume = target
+                    return@launch
+                }
+                val progress = i.toFloat() / steps
+                p.volume = target * FadeCurve.gain(progress)
                 delay(100)
             }
             p.volume = target
+            AppLog.d("scheduled fade-in done in ${totalMs}ms")
         }
     }
 
@@ -303,7 +319,10 @@ object PlaybackController {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             _state.update { it.copy(isPlaying = isPlaying) }
             // v2.2.30：定时播放的音量补偿在"停止出声"这一刻收回（暂停/播完/被中断都算）
-            if (!isPlaying) VolumeBoostController.restore()
+            if (!isPlaying) {
+                fadeJob?.cancel()
+                VolumeBoostController.restore()
+            }
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
