@@ -10,6 +10,7 @@ import android.net.Uri
 import com.booklistener.core.AppLog
 import com.booklistener.core.AudioItem
 import com.booklistener.core.FadeCurve
+import com.booklistener.core.PlaybackCompletionStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -195,6 +196,14 @@ object PlaybackController {
     }
 
     /**
+     * 到点但已经在播同一个循环单位：不重建队列，只把音量补偿与渐入应用上去。
+     * 半夜把正在听的位置拽回半小时前，比"没响"更糟。
+     */
+    fun applyScheduledAudio(fadeInSeconds: Int, volumeCapPercent: Int) {
+        fadeIn(fadeInSeconds, volumeCapPercent)
+    }
+
+    /**
      * 音量渐入：从底噪（[FadeCurve.FADE_START_GAIN]）爬升到 cap%，步进 100ms。
      *
      * 曲线用 [FadeCurve]（前慢后快）：线性上升前半段就"到位"，听感仍是突然出声。
@@ -257,6 +266,8 @@ object PlaybackController {
             builder.build()
         }
         val audioItems = items.map { it.item }
+        // 进入循环单位就清掉"已播完"——标记只负责"下一次从头"，一次起播就用掉
+        PlaybackCompletionStore.clear(PlaybackCompletionStore.unitKeyFromOwner(ownerId))
         // 关键：autoPlay=false 时必须先显式 pause() 把 playWhenReady 置 false，
         // 否则 ExoPlayer 会保留上次播放状态（true），新队列 prepare 完成后立即自动播放。
         if (!autoPlay) p.pause()
@@ -329,6 +340,11 @@ object PlaybackController {
             val buffering = playbackState == Player.STATE_BUFFERING
             _state.update { it.copy(isBuffering = buffering) }
             if (playbackState == Player.STATE_ENDED) {
+                // v2.2.33：队列自然放完 = 循环单位已播完（列表循环不会走到这里，因为会回绕）。
+                // 这个标记决定下一次起播是从头还是续播——"播完的专辑当闹钟不响"就是缺了它。
+                PlaybackCompletionStore.markCompleted(
+                    PlaybackCompletionStore.unitKeyFromOwner(queueOwnerId)
+                )
                 _state.update { it.copy(isPlaying = false, positionMs = 0L) }
             }
         }

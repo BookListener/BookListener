@@ -271,4 +271,32 @@
     <string name="scheduled_wd_6">周六</string>
     <string name="scheduled_wd_7">周日</string>
     <string name="scheduled_repeat_confirm">确定</string>
+
+    <!-- v2.2.33 播放循环：循环模式（顺序/单曲/列表）+ 循环范围（专辑/系列） -->
+    <string name="settings_repeat_row">播放循环</string>
+    <string name="settings_repeat_row_desc">循环模式与循环范围</string>
+    <string name="repeat_page_title">播放循环</string>
+    <string name="repeat_page_desc">循环模式决定队列放到末尾之后怎么办；循环范围决定队列里装什么：只装这张专辑，还是装它所属的整个系列。</string>
+    <string name="repeat_group_mode">循环模式</string>
+    <string name="repeat_mode_sequential">顺序</string>
+    <string name="repeat_mode_sequential_desc">播到队列末尾即停止</string>
+    <string name="repeat_mode_single">单曲</string>
+    <string name="repeat_mode_single_desc">当前这一曲反复播放</string>
+    <string name="repeat_mode_list">列表</string>
+    <string name="repeat_mode_list_desc">播到末尾回到第一轨</string>
+    <string name="repeat_group_scope">循环范围</string>
+    <string name="repeat_scope_album">专辑</string>
+    <string name="repeat_scope_album_desc">队列只装你打开的这张专辑</string>
+    <string name="repeat_scope_series">系列</string>
+    <string name="repeat_scope_series_desc">队列按系列序号装整个系列</string>
+    <string name="repeat_scope_series_hint">不属于任何系列的专辑仍按单张专辑播放。</string>
+    <string name="scheduled_target_picker">选择目标</string>
+    <string name="scheduled_target_group_series">系列</string>
+    <string name="scheduled_target_group_album">专辑</string>
+    <string name="scheduled_target_series_count">%1$d 张专辑</string>
+    <string name="scheduled_target_series_empty">书库里还没有系列</string>
+    <string name="scheduled_loop_hint_album">在这张专辑内循环</string>
+    <string name="scheduled_loop_hint_series">在整个系列内循环</string>
+    <string name="scheduled_target_series_label">系列：%1$s</string>
+    <string name="scheduled_target_album_label">专辑：%1$s</string>
 </resources>

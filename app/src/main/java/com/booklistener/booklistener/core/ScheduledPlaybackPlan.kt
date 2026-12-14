@@ -4,6 +4,14 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 
+/**
+ * 闹钟的循环单位类型（v2.2.33）：专辑或系列。
+ *
+ * 它同时决定两件事：队列怎么拼（系列=整系列按系列序号拼接），以及「已播完」标记记在谁身上。
+ * 与全局循环范围无关——闹钟选什么就循环什么。
+ */
+enum class AlarmTargetType { ALBUM, SERIES }
+
 /** 定时播放的起始方式：续播上次进度 / 从第一章开始 */
 enum class ScheduledStartMode { RESUME, FIRST }
 
@@ -57,6 +65,10 @@ data class ScheduledAlarm(
     val boostEnabled: Boolean = false,
     /** 补偿目标：占媒体流最大值的百分比（10–100） */
     val boostTargetPercent: Int = 60,
+    /** v2.2.33 循环单位类型：专辑（默认，兼容旧数据）或系列 */
+    val targetType: AlarmTargetType = AlarmTargetType.ALBUM,
+    /** 系列目标的归一化系列名（同一条目内匹配）；专辑目标为 null */
+    val seriesKey: String? = null,
     /** v2.2.32 重复规则：bit0 周一 … bit6 周日；0 = 只响一次（见 [ScheduledRepeat]） */
     val repeatDays: Int = ScheduledRepeat.ALL_DAYS,
     /** 指向的作品在到点时已不存在（闹钟保留，由用户决定改或删） */
@@ -73,7 +85,8 @@ data class ScheduledAlarm(
         fadeInSeconds = FadeCurve.normalizeSeconds(fadeInSeconds),
         volumeCapPercent = volumeCapPercent.coerceIn(10, 100),
         boostTargetPercent = boostTargetPercent.coerceIn(10, 100),
-        repeatDays = repeatDays.coerceIn(0, ScheduledRepeat.ALL_DAYS)
+        repeatDays = repeatDays.coerceIn(0, ScheduledRepeat.ALL_DAYS),
+        seriesKey = if (targetType == AlarmTargetType.SERIES) seriesKey?.takeIf { it.isNotBlank() } else null
     )
 }
 
@@ -169,6 +182,10 @@ class ScheduledAlarmStore(context: Context) {
                     boostEnabled = o.optBoolean("boost", false),
                     boostTargetPercent = o.optInt("boostTarget", 60),
                     repeatDays = o.optInt("repeat", ScheduledRepeat.ALL_DAYS),
+                    targetType = runCatching {
+                        AlarmTargetType.valueOf(o.optString("target", AlarmTargetType.ALBUM.name))
+                    }.getOrDefault(AlarmTargetType.ALBUM),
+                    seriesKey = o.optString("series", "").takeIf { it.isNotBlank() },
                     invalid = o.optBoolean("invalid", false)
                 ).normalized()
             )
@@ -188,6 +205,8 @@ class ScheduledAlarmStore(context: Context) {
         .put("boost", a.boostEnabled)
         .put("boostTarget", a.boostTargetPercent)
         .put("repeat", a.repeatDays)
+        .put("target", a.targetType.name)
+        .put("series", a.seriesKey ?: "")
         .put("invalid", a.invalid)
 
     /** 旧版单条计划 → 第一条闹钟；只在首次读取时执行 */
@@ -210,6 +229,8 @@ class ScheduledAlarmStore(context: Context) {
                     boostEnabled = false,
                     boostTargetPercent = 60,
                     repeatDays = ScheduledRepeat.ALL_DAYS,
+                    targetType = AlarmTargetType.ALBUM,
+                    seriesKey = null,
                     invalid = prefs.getBoolean(LEGACY_KEY_INVALID, false)
                 ).normalized()
             )

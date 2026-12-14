@@ -19,9 +19,17 @@ import kotlinx.coroutines.withContext
 object PlaybackLauncher {
 
     /** 逐个解析为可播放项（虚拟轨拆整轨解析；失败用原始 path 兜底，保证整队可用） */
-    suspend fun resolveAll(repo: MediaRepository, items: List<AudioItem>, coverUri: String? = null): List<PlayableItem> {
+    suspend fun resolveAll(repo: MediaRepository, items: List<AudioItem>, coverUri: String? = null): List<PlayableItem> =
+        resolveAll(repo, items, List(items.size) { coverUri })
+
+    /** 逐轨封面版：系列队列里每张专辑用自己的封面 */
+    suspend fun resolveAll(
+        repo: MediaRepository,
+        items: List<AudioItem>,
+        covers: List<String?>
+    ): List<PlayableItem> {
         val playable = mutableListOf<PlayableItem>()
-        for (item in items) {
+        for ((index, item) in items.withIndex()) {
             val wholeUri = com.booklistener.core.VirtualTrackUri.parse(item.path)?.first
             val resolveTarget = if (wholeUri != null) item.copy(path = wholeUri) else item
             val uri = runCatching { repo.resolver.resolve(resolveTarget) }
@@ -30,7 +38,7 @@ object PlaybackLauncher {
                     Result.success(item.path)
                 }
                 .getOrElse { item.path }
-            playable.add(PlayableItem(item, uri, coverUri))
+            playable.add(PlayableItem(item, uri, covers.getOrNull(index)))
         }
         return playable
     }
@@ -44,12 +52,28 @@ object PlaybackLauncher {
         alarm: ScheduledAlarm,
         repo: MediaRepository = MediaRepository(context)
     ): Result<Unit> {
-        val workId = alarm.workId ?: return Result.failure(IllegalStateException("alarm has no work"))
+        alarm.workId ?: return Result.failure(IllegalStateException("alarm has no work"))
         val db = AppDatabase.getInstance(context)
-        val planQueue = ScheduledPlaybackQueue.build(db, workId, alarm.startMode)
+        val planQueue = ScheduledPlaybackQueue.build(db, alarm)
             .getOrElse { return Result.failure(it) }
 
-        val playable = resolveAll(repo, planQueue.items, planQueue.coverUri)
+        // 已经在播同一个循环单位：不打断（回到旧位置比"没响"更糟），只应用音量与渐入
+        if (PlaybackController.currentQueueOwnerId == planQueue.ownerId && PlaybackController.queueReady) {
+            return withContext(Dispatchers.Main) {
+                runCatching {
+                    if (alarm.boostEnabled) {
+                        VolumeBoostController.restoreStale(context)
+                        VolumeBoostController.apply(context, alarm.boostTargetPercent)
+                    }
+                    PlaybackController.applyScheduledAudio(
+                        fadeInSeconds = alarm.fadeInSeconds,
+                        volumeCapPercent = if (alarm.boostEnabled) 100 else alarm.volumeCapPercent
+                    )
+                }
+            }
+        }
+
+        val playable = resolveAll(repo, planQueue.items, planQueue.itemCovers.ifEmpty { List(planQueue.items.size) { planQueue.coverUri } })
         // v2.2.28：前台服务必须在这里起（后台启动权限由精确闹钟豁免），失败按失败上报，
         // 不能静默吞掉——否则用户只会看到"到点没反应"。
         runCatching { MediaPlayService.start(context) }

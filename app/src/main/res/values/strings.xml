@@ -271,4 +271,32 @@
     <string name="scheduled_wd_6">Sat</string>
     <string name="scheduled_wd_7">Sun</string>
     <string name="scheduled_repeat_confirm">Done</string>
+
+    <!-- v2.2.33 播放循环：循环模式（顺序/单曲/列表）+ 循环范围（专辑/系列） -->
+    <string name="settings_repeat_row">Playback loop</string>
+    <string name="settings_repeat_row_desc">Loop mode and loop scope</string>
+    <string name="repeat_page_title">Playback loop</string>
+    <string name="repeat_page_desc">Loop mode decides what happens when the queue reaches its end. Loop scope decides what the queue contains: the album alone, or every album of its series.</string>
+    <string name="repeat_group_mode">Loop mode</string>
+    <string name="repeat_mode_sequential">Sequential</string>
+    <string name="repeat_mode_sequential_desc">Stops at the end of the queue</string>
+    <string name="repeat_mode_single">Single track</string>
+    <string name="repeat_mode_single_desc">Repeats the current track</string>
+    <string name="repeat_mode_list">List</string>
+    <string name="repeat_mode_list_desc">Wraps to the first track at the end</string>
+    <string name="repeat_group_scope">Loop scope</string>
+    <string name="repeat_scope_album">Album</string>
+    <string name="repeat_scope_album_desc">The queue holds only the album you open</string>
+    <string name="repeat_scope_series">Series</string>
+    <string name="repeat_scope_series_desc">The queue holds every album of the series, in series order</string>
+    <string name="repeat_scope_series_hint">Albums that belong to no series still play as a single album.</string>
+    <string name="scheduled_target_picker">Choose a target</string>
+    <string name="scheduled_target_group_series">Series</string>
+    <string name="scheduled_target_group_album">Albums</string>
+    <string name="scheduled_target_series_count">%1$d albums</string>
+    <string name="scheduled_target_series_empty">No series in your library</string>
+    <string name="scheduled_loop_hint_album">Loops this album</string>
+    <string name="scheduled_loop_hint_series">Loops this series</string>
+    <string name="scheduled_target_series_label">Series: %1$s</string>
+    <string name="scheduled_target_album_label">Album: %1$s</string>
 </resources>

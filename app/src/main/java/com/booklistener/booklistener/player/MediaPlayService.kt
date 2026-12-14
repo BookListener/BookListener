@@ -59,6 +59,8 @@ class MediaPlayService : MediaSessionService() {
         super.onCreate()
         // 进程上次被杀时可能把媒体音量停在补偿后的值，服务起来先还原
         VolumeBoostController.restoreStale(this)
+        // v2.2.33：冷启动到点播放时没有 Activity，完成标记必须在这里拿到 Context
+        com.booklistener.core.PlaybackCompletionStore.init(this)
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         createNotificationChannel()
         val player = buildPlayer()

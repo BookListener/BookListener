@@ -74,6 +74,7 @@ fun SettingsScreen(
     var showTheme by remember { mutableStateOf(false) }
     var showAbout by remember { mutableStateOf(false) }
     var showScheduled by remember { mutableStateOf(false) }
+    var showRepeat by remember { mutableStateOf(false) }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
 
     if (showGlobalSleep) {
@@ -153,6 +154,13 @@ fun SettingsScreen(
         // 系统返回键：网盘配置页 → 设置主页
         BackHandler(onBack = { showCloud = false })
         CloudConfigScreen(viewModel = viewModel, onBack = { showCloud = false })
+        return
+    }
+
+    if (showRepeat) {
+        // 系统返回键：播放循环子页 → 设置主页（v2.2.33）
+        BackHandler(onBack = { showRepeat = false })
+        RepeatSettingsScreen(viewModel = viewModel, onBack = { showRepeat = false })
         return
     }
 
@@ -482,6 +490,27 @@ fun SettingsScreen(
                 },
                 onClick = { showScheduled = true }
             )
+            val repeatMode by viewModel.repeatMode.collectAsStateWithLifecycle()
+            val repeatScope by viewModel.repeatScope.collectAsStateWithLifecycle()
+            SettingsNavRow(
+                icon = AppIcons.AutoLoop,
+                title = stringResource(R.string.settings_repeat_row),
+                desc = {
+                    // 摘要 = 子页两个分区当前选中的组合：模式 · 范围
+                    val modeText = when (repeatMode) {
+                        androidx.media3.common.Player.REPEAT_MODE_ONE -> stringResource(R.string.repeat_mode_single)
+                        androidx.media3.common.Player.REPEAT_MODE_ALL -> stringResource(R.string.repeat_mode_list)
+                        else -> stringResource(R.string.repeat_mode_sequential)
+                    }
+                    val scopeText = if (repeatScope == com.booklistener.core.RepeatScope.SERIES) {
+                        stringResource(R.string.repeat_scope_series)
+                    } else {
+                        stringResource(R.string.repeat_scope_album)
+                    }
+                    "$modeText · $scopeText"
+                },
+                onClick = { showRepeat = true }
+            )
             SettingsNavRow(
                 icon = AppIcons.Palette,
                 title = stringResource(R.string.settings_theme_row),
@@ -607,6 +636,129 @@ private fun currentVersionName(): String {
 }
 
 /**
+ * 播放循环子页（v2.2.33）：循环模式（顺序/单曲/列表）+ 循环范围（专辑/系列）。
+ *
+ * 两个分区各管一件事，互不嵌套：模式决定"到头怎么办"，范围决定"队列里装什么"。
+ * 全页只有整行单选，与缓存/定时关闭子页同构；不放开关、不放滑条。
+ */
+@Composable
+private fun RepeatSettingsScreen(viewModel: PlayerViewModel, onBack: () -> Unit) {
+    val mode by viewModel.repeatMode.collectAsStateWithLifecycle()
+    val scope by viewModel.repeatScope.collectAsStateWithLifecycle()
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(bottom = 96.dp)
+    ) {
+        AlarmPageHeader(title = stringResource(R.string.repeat_page_title), onBack = onBack)
+        Text(
+            text = stringResource(R.string.repeat_page_desc),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+        )
+
+        SettingsGroupCard(title = stringResource(R.string.repeat_group_mode)) {
+            SettingsContentCard {
+                Column(modifier = Modifier.padding(top = 4.dp)) {
+                    val modes = listOf(
+                        androidx.media3.common.Player.REPEAT_MODE_OFF to (
+                            stringResource(R.string.repeat_mode_sequential) to
+                                stringResource(R.string.repeat_mode_sequential_desc)
+                            ),
+                        androidx.media3.common.Player.REPEAT_MODE_ONE to (
+                            stringResource(R.string.repeat_mode_single) to
+                                stringResource(R.string.repeat_mode_single_desc)
+                            ),
+                        androidx.media3.common.Player.REPEAT_MODE_ALL to (
+                            stringResource(R.string.repeat_mode_list) to
+                                stringResource(R.string.repeat_mode_list_desc)
+                            )
+                    )
+                    modes.forEachIndexed { index, (value, labels) ->
+                        val selected = mode == value
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { viewModel.setRepeatMode(value) }
+                                .padding(vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = labels.first,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = if (selected) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = labels.second,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            RadioButton(selected = selected, onClick = null)
+                        }
+                        if (index != modes.lastIndex) HorizontalDivider()
+                    }
+                }
+            }
+        }
+
+        SettingsGroupCard(title = stringResource(R.string.repeat_group_scope)) {
+            SettingsContentCard {
+                Column(modifier = Modifier.padding(top = 4.dp)) {
+                    val scopes = listOf(
+                        com.booklistener.core.RepeatScope.ALBUM to (
+                            stringResource(R.string.repeat_scope_album) to
+                                stringResource(R.string.repeat_scope_album_desc)
+                            ),
+                        com.booklistener.core.RepeatScope.SERIES to (
+                            stringResource(R.string.repeat_scope_series) to
+                                stringResource(R.string.repeat_scope_series_desc)
+                            )
+                    )
+                    scopes.forEachIndexed { index, (value, labels) ->
+                        val selected = scope == value
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { viewModel.setRepeatScope(value) }
+                                .padding(vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = labels.first,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = if (selected) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = labels.second,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            RadioButton(selected = selected, onClick = null)
+                        }
+                        if (index != scopes.lastIndex) HorizontalDivider()
+                    }
+                    Text(
+                        text = stringResource(R.string.repeat_scope_series_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 4.dp, bottom = 12.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
  * 定时播放管理页（v2.2.29 拆页；v2.2.30 添加/编辑彻底分离）。
  *
  * 这一页只做三件事：列清单、进编辑、开新建；任何一条闹钟的配置都不在这里改。
@@ -700,9 +852,7 @@ private fun ScheduledPlaybackScreen(viewModel: PlayerViewModel, onBack: () -> Un
             SettingsContentCard {
                 Column {
                     alarms.forEachIndexed { index, alarm ->
-                        val workName = alarm.workId?.let { id ->
-                            works.firstOrNull { it.workId == id }?.album
-                        }
+                        val workName = targetLabel(alarm.targetType, alarm.workId, alarm.seriesKey, works)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -871,6 +1021,8 @@ private fun ScheduledAlarmAddScreen(viewModel: PlayerViewModel, onBack: () -> Un
     var hour by remember { mutableIntStateOf(7) }
     var minute by remember { mutableIntStateOf(0) }
     var workId by remember { mutableStateOf<Long?>(null) }
+    var targetType by remember { mutableStateOf(com.booklistener.core.AlarmTargetType.ALBUM) }
+    var seriesKey by remember { mutableStateOf<String?>(null) }
     var startMode by remember { mutableStateOf(com.booklistener.core.ScheduledStartMode.RESUME) }
     var boost by remember { mutableStateOf(false) }
     var target by remember { mutableIntStateOf(60) }
@@ -882,11 +1034,15 @@ private fun ScheduledAlarmAddScreen(viewModel: PlayerViewModel, onBack: () -> Un
 
     if (pickingWork) {
         BackHandler(onBack = { pickingWork = false })
-        AlarmWorkPicker(
+        AlarmTargetPicker(
             works = works,
-            selectedId = workId,
-            onSelect = { id ->
+            targetType = targetType,
+            workId = workId,
+            seriesKey = seriesKey,
+            onSelect = { type, id, key ->
+                targetType = type
                 workId = id
+                seriesKey = key
                 pickingWork = false
             },
             onBack = { pickingWork = false }
@@ -919,7 +1075,14 @@ private fun ScheduledAlarmAddScreen(viewModel: PlayerViewModel, onBack: () -> Un
 
         SettingsGroupCard(title = stringResource(R.string.scheduled_group_content)) {
             AlarmWorkRow(
-                workName = works.firstOrNull { it.workId == workId }?.album,
+                workName = targetLabel(targetType, workId, seriesKey, works),
+                loopHint = stringResource(
+                    if (targetType == com.booklistener.core.AlarmTargetType.SERIES) {
+                        R.string.scheduled_loop_hint_series
+                    } else {
+                        R.string.scheduled_loop_hint_album
+                    }
+                ),
                 onClick = { pickingWork = true }
             )
             HorizontalDivider()
@@ -951,7 +1114,9 @@ private fun ScheduledAlarmAddScreen(viewModel: PlayerViewModel, onBack: () -> Un
                         boostEnabled = boost,
                         boostTargetPercent = target,
                         fadeInSeconds = fade,
-                        repeatDays = repeatDays
+                        repeatDays = repeatDays,
+                        targetType = targetType,
+                        seriesKey = seriesKey
                     )
                 )
                 onBack()
@@ -1018,11 +1183,15 @@ private fun ScheduledAlarmEditScreen(
 
     if (pickingWork) {
         BackHandler(onBack = { pickingWork = false })
-        AlarmWorkPicker(
+        AlarmTargetPicker(
             works = works,
-            selectedId = alarm.workId,
-            onSelect = { id ->
-                viewModel.updateScheduledAlarm(alarm.copy(workId = id))
+            targetType = alarm.targetType,
+            workId = alarm.workId,
+            seriesKey = alarm.seriesKey,
+            onSelect = { type, id, key ->
+                viewModel.updateScheduledAlarm(
+                    alarm.copy(targetType = type, workId = id, seriesKey = key)
+                )
                 pickingWork = false
             },
             onBack = { pickingWork = false }
@@ -1078,7 +1247,14 @@ private fun ScheduledAlarmEditScreen(
 
         SettingsGroupCard(title = stringResource(R.string.scheduled_group_content)) {
             AlarmWorkRow(
-                workName = works.firstOrNull { it.workId == alarm.workId }?.album,
+                workName = targetLabel(alarm.targetType, alarm.workId, alarm.seriesKey, works),
+                loopHint = stringResource(
+                    if (alarm.targetType == com.booklistener.core.AlarmTargetType.SERIES) {
+                        R.string.scheduled_loop_hint_series
+                    } else {
+                        R.string.scheduled_loop_hint_album
+                    }
+                ),
                 onClick = { pickingWork = true }
             )
             HorizontalDivider()
@@ -1206,51 +1382,134 @@ private fun AlarmPageHeader(title: String, onBack: () -> Unit) {
     }
 }
 
-/** 作品选择页（新建/编辑共用）：整页列表，可滚动，选中即返回 */
+/**
+ * 目标选择页（新建/编辑共用，v2.2.33）：上半区「系列」，下半区「专辑」。
+ *
+ * 选系列 = 循环单位是整系列（队列按系列序号拼接）；选专辑 = 循环单位是这一张。
+ * 系列由书库现成的 series 字段聚合，只在**同一条目**内合并（同名系列跨条目视为不同系列）。
+ * 选中即返回，与列表行点击语义一致。
+ */
 @Composable
-private fun AlarmWorkPicker(
+private fun AlarmTargetPicker(
     works: List<AlbumSummary>,
-    selectedId: Long?,
-    onSelect: (Long) -> Unit,
+    targetType: com.booklistener.core.AlarmTargetType,
+    workId: Long?,
+    seriesKey: String?,
+    onSelect: (com.booklistener.core.AlarmTargetType, Long, String?) -> Unit,
     onBack: () -> Unit
 ) {
+    // 归一化系列名 → 该系列的专辑（系列序号升序，与主页系列分组同序）
+    val seriesGroups = remember(works) {
+        works.filter { !it.series.isNullOrBlank() }
+            .groupBy { com.booklistener.core.WorkBackfill.norm(it.series) }
+            .mapValues { (_, list) -> com.booklistener.core.HomeAlbumGrouping.sortGroup(list) }
+            .toList()
+            .sortedWith { a, b ->
+                com.booklistener.core.HomeAlbumGrouping.naturalCompare(
+                    a.second.first().series ?: "",
+                    b.second.first().series ?: ""
+                )
+            }
+    }
+
     Column(modifier = Modifier.fillMaxSize()) {
-        AlarmPageHeader(title = stringResource(R.string.scheduled_work_picker), onBack = onBack)
+        AlarmPageHeader(title = stringResource(R.string.scheduled_target_picker), onBack = onBack)
         Column(
             modifier = Modifier
                 .weight(1f)
                 .verticalScroll(rememberScrollState())
                 .padding(bottom = 96.dp)
         ) {
-            SettingsContentCard {
-                Column(modifier = Modifier.padding(top = 4.dp)) {
-                    if (works.isEmpty()) {
-                        Text(
-                            text = stringResource(R.string.scheduled_work_empty),
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(vertical = 16.dp)
-                        )
-                    }
-                    works.forEachIndexed { index, work ->
-                        val selected = selectedId == work.workId
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onSelect(work.workId) }
-                                .padding(vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
+            SettingsGroupCard(title = stringResource(R.string.scheduled_target_group_series)) {
+                SettingsContentCard {
+                    Column(modifier = Modifier.padding(top = 4.dp)) {
+                        if (seriesGroups.isEmpty()) {
                             Text(
-                                text = work.album,
+                                text = stringResource(R.string.scheduled_target_series_empty),
                                 style = MaterialTheme.typography.bodyLarge,
-                                color = if (selected) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.weight(1f)
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(vertical = 16.dp)
                             )
-                            RadioButton(selected = selected, onClick = null)
                         }
-                        if (index != works.lastIndex) HorizontalDivider()
+                        seriesGroups.forEachIndexed { index, (key, albums) ->
+                            val selected = targetType == com.booklistener.core.AlarmTargetType.SERIES &&
+                                seriesKey == key
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        // 系列目标需要一个锚点专辑（缺书/续播定位都用它）：取系列第一张
+                                        onSelect(
+                                            com.booklistener.core.AlarmTargetType.SERIES,
+                                            albums.first().workId,
+                                            key
+                                        )
+                                    }
+                                    .padding(vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = albums.first().series ?: "",
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = if (selected) MaterialTheme.colorScheme.primary
+                                        else MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = stringResource(
+                                            R.string.scheduled_target_series_count,
+                                            albums.size
+                                        ),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                RadioButton(selected = selected, onClick = null)
+                            }
+                            if (index != seriesGroups.lastIndex) HorizontalDivider()
+                        }
+                    }
+                }
+            }
+
+            SettingsGroupCard(title = stringResource(R.string.scheduled_target_group_album)) {
+                SettingsContentCard {
+                    Column(modifier = Modifier.padding(top = 4.dp)) {
+                        if (works.isEmpty()) {
+                            Text(
+                                text = stringResource(R.string.scheduled_work_empty),
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(vertical = 16.dp)
+                            )
+                        }
+                        works.forEachIndexed { index, work ->
+                            val selected = targetType == com.booklistener.core.AlarmTargetType.ALBUM &&
+                                workId == work.workId
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        onSelect(
+                                            com.booklistener.core.AlarmTargetType.ALBUM,
+                                            work.workId,
+                                            null
+                                        )
+                                    }
+                                    .padding(vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = work.album,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = if (selected) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                RadioButton(selected = selected, onClick = null)
+                            }
+                            if (index != works.lastIndex) HorizontalDivider()
+                        }
                     }
                 }
             }
@@ -1416,8 +1675,29 @@ private fun RepeatDayDialog(
 }
 
 /** 作品行：标题 + 当前作品名 + 箭头 */
+/**
+ * 目标展示名：系列目标 → "系列：xxx"（从书库按归一化系列名反查显示名）；专辑目标 → 专辑名。
+ */
 @Composable
-private fun AlarmWorkRow(workName: String?, onClick: () -> Unit) {
+private fun targetLabel(
+    targetType: com.booklistener.core.AlarmTargetType,
+    workId: Long?,
+    seriesKey: String?,
+    works: List<AlbumSummary>
+): String? {
+    if (targetType == com.booklistener.core.AlarmTargetType.SERIES) {
+        val name = seriesKey?.let { key ->
+            works.firstOrNull {
+                !it.series.isNullOrBlank() && com.booklistener.core.WorkBackfill.norm(it.series) == key
+            }?.series
+        }
+        return name?.let { stringResource(R.string.scheduled_target_series_label, it) }
+    }
+    return workId?.let { id -> works.firstOrNull { it.workId == id }?.album }
+}
+
+@Composable
+private fun AlarmWorkRow(workName: String?, loopHint: String? = null, onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1435,6 +1715,13 @@ private fun AlarmWorkRow(workName: String?, onClick: () -> Unit) {
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            if (workName != null && loopHint != null) {
+                Text(
+                    text = loopHint,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
         Icon(
             imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,

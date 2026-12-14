@@ -31,7 +31,10 @@ import com.booklistener.core.LastSessionLogic
 import com.booklistener.core.MessageCatalog
 import com.booklistener.core.OpenFileItemFactory
 import com.booklistener.core.PlaybackSpeedTiers
+import com.booklistener.core.PlaybackCompletionStore
 import com.booklistener.core.SavedEntry
+import com.booklistener.core.RepeatSettingsStore
+import com.booklistener.core.RepeatScope
 import com.booklistener.core.sortIndexedFiles
 import com.booklistener.core.SavedEntryStore
 import com.booklistener.core.SearchHit
@@ -44,6 +47,7 @@ import com.booklistener.data.MediaRepository
 import com.booklistener.player.MediaPlayService
 import com.booklistener.player.PlayableItem
 import com.booklistener.player.PlaybackController
+import com.booklistener.player.SeriesQueueBuilder
 import com.booklistener.player.PlaybackState
 import com.booklistener.player.ScheduledPlaybackScheduler
 import com.booklistener.player.SleepTimerExpiry
@@ -231,6 +235,17 @@ class PlayerViewModel @JvmOverloads constructor(
         _repeatMode.value = mode
         prefs.edit().putInt(KEY_REPEAT_MODE, mode).commit()
         PlaybackController.setRepeatMode(mode)
+    }
+
+    // ---- v2.2.33 循环范围：专辑 / 系列（全局，作用于普通播放；闹钟自带范围） ----
+    private val repeatSettings = RepeatSettingsStore(getApplication())
+
+    private val _repeatScope = MutableStateFlow(repeatSettings.scope)
+    val repeatScope: StateFlow<RepeatScope> = _repeatScope.asStateFlow()
+
+    fun setRepeatScope(scope: RepeatScope) {
+        _repeatScope.value = scope
+        repeatSettings.scope = scope
     }
 
     /** 三档轮换：顺序 → 单曲 → 列表 → 顺序 */
@@ -658,6 +673,52 @@ class PlayerViewModel @JvmOverloads constructor(
         }
     }
 
+    /** 系列队列（v2.2.33）：整系列拼队 + 逐专辑封面 + 系列单位 ownerId */
+    private data class SeriesQueue(
+        val items: List<AudioItem>,
+        val covers: List<String?>,
+        val startIndex: Int,
+        val startPositionMs: Long,
+        val ownerId: String,
+        val unitKey: String,
+        val label: String
+    )
+
+    /**
+     * 循环范围为系列、且专辑确实属于某系列时，构造系列队列；其余情况返回 null（走专辑队列）。
+     *
+     * 起播语义：**手动进入哪张专辑就从哪张开**（点某张专辑 → 该专辑自己的进度；点某首歌 → 那首歌），
+     * 队列本身横跨整个系列，所以顺序播下去会自然进入下一张。深夜被闹钟从别的专辑拽走，
+     * 是"续播"该做的事，不该发生在一次手点之后。
+     */
+    private suspend fun seriesQueue(
+        album: AlbumSummary,
+        trackIndexInAlbum: Int? = null
+    ): SeriesQueue? {
+        if (_repeatScope.value != RepeatScope.SERIES) return null
+        val plan = withContext(Dispatchers.IO) {
+            SeriesQueueBuilder.build(appDb, album.workId).getOrNull()
+        } ?: return null
+        if (plan.albums.size < 2) return null // 系列里只有一张专辑：等同专辑队列，不必换 ownerId
+        val offset = plan.offsetOf(album.workId)
+        val localItems = plan.albums.firstOrNull { it.workId == album.workId }?.items.orEmpty()
+        if (localItems.isEmpty()) return null
+        val (indexInAlbum, position) = if (trackIndexInAlbum != null) {
+            trackIndexInAlbum.coerceIn(0, localItems.lastIndex) to 0L
+        } else {
+            FolderProgressLogic.resolveStart(localItems, workStore.load(album.workId))
+        }
+        return SeriesQueue(
+            items = plan.items,
+            covers = plan.itemCovers,
+            startIndex = offset + indexInAlbum,
+            startPositionMs = position,
+            ownerId = "series:${plan.entryId}:${plan.normalizedSeries}",
+            unitKey = PlaybackCompletionStore.seriesKey(plan.entryId, plan.normalizedSeries),
+            label = plan.seriesName
+        )
+    }
+
     /**
      * 切换播放上下文到目标作品记录（复用 openAlbum 已加载的全量歌曲，就绪不自动播放；
      * 正在播放同一作品则不打断）。v2.1.22 起不再二次查询数据库。
@@ -672,7 +733,12 @@ class PlayerViewModel @JvmOverloads constructor(
         val sourceType = entry?.sourceType ?: SourceType.LOCAL
         val items = all.map { it.toAudioItem(sourceType) }
         val record = workStore.load(workId)
-        val (startIndex, startPos) = FolderProgressLogic.resolveStart(items, record)
+        val series = seriesQueue(album)
+        val (startIndex, startPos) = if (series != null) {
+            series.startIndex to series.startPositionMs
+        } else {
+            FolderProgressLogic.resolveStart(items, record)
+        }
         lastSavedIndex = startIndex
         lastSavedUri = items.getOrNull(startIndex)?.path
         // v2.1.24：队列封面 = 作品封面优先（works.coverUri，与专辑列表/通知栏同源），缺失回退条目封面
@@ -681,7 +747,16 @@ class PlayerViewModel @JvmOverloads constructor(
         }
         _queueCoverUri.value = cover
         MediaPlayService.start(getApplication())
-        PlaybackController.prepareFolder(resolveAll(items, coverUri = cover), startIndex, startPos, "work:$workId")
+        if (series != null) {
+            PlaybackController.prepareFolder(
+                resolveAll(series.items, series.covers),
+                startIndex,
+                startPos,
+                series.ownerId
+            )
+        } else {
+            PlaybackController.prepareFolder(resolveAll(items, coverUri = cover), startIndex, startPos, "work:$workId")
+        }
     }
 
     /**
@@ -762,11 +837,20 @@ class PlayerViewModel @JvmOverloads constructor(
             }
             _queueCoverUri.value = cover
             MediaPlayService.start(getApplication())
-            PlaybackController.setQueue(
-                resolveAll(items, coverUri = cover),
-                startIndex.coerceIn(0, items.lastIndex),
-                ownerId = "work:$workId"
-            )
+            val series = seriesQueue(album, trackIndexInAlbum = startIndex)
+            if (series != null) {
+                PlaybackController.setQueue(
+                    resolveAll(series.items, series.covers),
+                    series.startIndex.coerceIn(0, series.items.lastIndex),
+                    ownerId = series.ownerId
+                )
+            } else {
+                PlaybackController.setQueue(
+                    resolveAll(items, coverUri = cover),
+                    startIndex.coerceIn(0, items.lastIndex),
+                    ownerId = "work:$workId"
+                )
+            }
         }
     }
 
@@ -793,6 +877,8 @@ class PlayerViewModel @JvmOverloads constructor(
     }
 
     init {
+        // v2.2.33：「已播完」标记与播放层共用一份 SharedPreferences，进程内两处写入需同一实例
+        PlaybackCompletionStore.init(getApplication())
         // 启动同步缓存开关到数据源解析器（设置页改开关后由 setFullFileCacheEnabled 实时联动）
         repo.setFullFileCacheEnabled(_fullFileCacheEnabled.value)
         // v2.2.26：定时关闭计时器在播放层——恢复全局分钟数，并转发到点事件给 UI 提示
@@ -949,9 +1035,13 @@ class PlayerViewModel @JvmOverloads constructor(
     }
 
     /** 逐个解析条目为可播放项（resolve 失败用原始 path 兜底，保证整队可用） */
-    private suspend fun resolveAll(items: List<AudioItem>, coverUri: String? = null): List<PlayableItem> {
+    private suspend fun resolveAll(items: List<AudioItem>, coverUri: String? = null): List<PlayableItem> =
+        resolveAll(items, List(items.size) { coverUri })
+
+    /** 逐轨封面版（v2.2.33 系列队列：通知/锁屏封面随所属专辑变化） */
+    private suspend fun resolveAll(items: List<AudioItem>, covers: List<String?>): List<PlayableItem> {
         val playable = mutableListOf<PlayableItem>()
-        for (item in items) {
+        for ((index, item) in items.withIndex()) {
             // v5.0：虚拟轨 uri（<整轨>#track_<startMs>）需拆出整轨 uri 解析真实播放地址，裁剪交给 MediaItem
             val wholeUri = com.booklistener.core.VirtualTrackUri.parse(item.path)?.first
             val resolveTarget = if (wholeUri != null) item.copy(path = wholeUri) else item
@@ -960,7 +1050,7 @@ class PlayerViewModel @JvmOverloads constructor(
                     AppLog.e("resolve ${item.displayName} failed", e)
                     item.path
                 }
-            playable.add(PlayableItem(item, uri, coverUri))
+            playable.add(PlayableItem(item, uri, covers.getOrNull(index)))
         }
         return playable
     }
