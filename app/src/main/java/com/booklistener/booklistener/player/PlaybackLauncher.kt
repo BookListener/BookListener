@@ -32,12 +32,14 @@ object PlaybackLauncher {
         for ((index, item) in items.withIndex()) {
             val wholeUri = com.booklistener.core.VirtualTrackUri.parse(item.path)?.first
             val resolveTarget = if (wholeUri != null) item.copy(path = wholeUri) else item
-            val uri = runCatching { repo.resolver.resolve(resolveTarget) }
+            val resolved = runCatching { repo.resolver.resolve(resolveTarget) }
                 .getOrElse { e ->
                     AppLog.e("resolve ${item.displayName} failed", e)
                     Result.success(item.path)
                 }
                 .getOrElse { item.path }
+            // v2.2.34：同 ViewModel —— 整轨地址要接回 #track_ 起点，否则裁剪丢失
+            val uri = com.booklistener.core.VirtualTrackUri.reattach(resolved, item.path)
             playable.add(PlayableItem(item, uri, covers.getOrNull(index)))
         }
         return playable

@@ -144,6 +144,7 @@ v2.1.9 已删除 `enterFolderWithRecord`（条目级队列 ownerId=entryId）—
 ### 2. 虚拟轨标识
 - `VirtualTrackUri`：`<整轨uri>#track_<起始ms>` 唯一 uri。
 - 播放时用 Media3 `ClippingConfiguration` 裁剪窗口，零切割。
+- **解析后必须接回裁剪标记（v2.2.34）**：数据源解析前会把虚拟轨 uri 拆成整轨去查地址（本地直接返回 path、网盘走缓存/直链），解析结果不带 `#track_`。`VirtualTrackUri.reattach(resolved, 原path)` 负责把起点接回去，否则播放层构造不出裁剪窗口——单章按整本时长播放、进度条右端显示整本长度、章末不停。
 
 ### 3. UI 行为
 - 内容文件列表用 `VirtualTrackUri.parse(it.uri) != null` 过滤虚拟轨行，只显示原始文件。

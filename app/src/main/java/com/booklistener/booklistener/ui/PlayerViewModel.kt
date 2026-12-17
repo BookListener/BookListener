@@ -1045,11 +1045,14 @@ class PlayerViewModel @JvmOverloads constructor(
             // v5.0：虚拟轨 uri（<整轨>#track_<startMs>）需拆出整轨 uri 解析真实播放地址，裁剪交给 MediaItem
             val wholeUri = com.booklistener.core.VirtualTrackUri.parse(item.path)?.first
             val resolveTarget = if (wholeUri != null) item.copy(path = wholeUri) else item
-            val uri = repo.resolver.resolve(resolveTarget)
+            val resolved = repo.resolver.resolve(resolveTarget)
                 .getOrElse { e ->
                     AppLog.e("resolve ${item.displayName} failed", e)
                     item.path
                 }
+            // v2.2.34：解析得到的是整轨地址，必须把 #track_ 起点接回去，
+            // 否则播放层解析不到裁剪窗口 → 单章按整本时长播（进度条显示整本长度）
+            val uri = com.booklistener.core.VirtualTrackUri.reattach(resolved, item.path)
             playable.add(PlayableItem(item, uri, covers.getOrNull(index)))
         }
         return playable

@@ -144,8 +144,21 @@ class SeriesRepeatFlowTest {
         val anchor = workIdOf(localEntryId, "卷一")
         val second = workIdOf(localEntryId, "卷二")
         // 卷一很久以前听过，卷二刚刚听过 → 系列续播应落在卷二
-        WorkStore(db.dao()).save(anchor, "uri://a2", 1, 5_000L, 1)
-        WorkStore(db.dao()).save(second, "uri://b1", 0, 1_000L, 2)
+        // 直接写实体以固定 updatedAt：连续两次 save 会落在同一毫秒里，比不出"最近"
+        runBlocking {
+            db.dao().upsertWorkProgress(
+                com.booklistener.db.WorkProgressEntity(
+                    workId = anchor, fileUri = "uri://a2", orderIndex = 1,
+                    matchMode = 1, positionMs = 5_000L, speed = 1f, updatedAt = 1_000L
+                )
+            )
+            db.dao().upsertWorkProgress(
+                com.booklistener.db.WorkProgressEntity(
+                    workId = second, fileUri = "uri://b1", orderIndex = 0,
+                    matchMode = 1, positionMs = 1_000L, speed = 1f, updatedAt = 2_000L
+                )
+            )
+        }
         val alarm = ScheduledAlarm(
             id = 2L,
             hour = 7,

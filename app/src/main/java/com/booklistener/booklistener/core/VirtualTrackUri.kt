@@ -24,4 +24,20 @@ object VirtualTrackUri {
 
     /** 是否虚拟轨 uri */
     fun isVirtual(uri: String): Boolean = parse(uri) != null
+
+    /** 拼出虚拟轨 uri：解析出的整轨地址 + 裁剪起点 */
+    fun withStart(base: String, startMs: Long): String = base + PREFIX + startMs
+
+    /**
+     * 解析出来的播放地址若丢了裁剪标记，按原 uri 的起点接回去（v2.2.34）。
+     *
+     * 本地源解析走 `item.path`，而解析前会先把 `<整轨>#track_<ms>` 拆成整轨去查地址——
+     * 拆完再接不回，`PlaybackController` 就解析不到起点，`ClippingConfiguration` 整个不生效：
+     * 单章会按整本时长播放（10 小时的书，第一首显示 10:33:38），也不会在章末停下。
+     */
+    fun reattach(resolved: String, originalPath: String): String {
+        if (parse(resolved) != null) return resolved
+        val start = parse(originalPath)?.second ?: return resolved
+        return withStart(resolved, start)
+    }
 }
