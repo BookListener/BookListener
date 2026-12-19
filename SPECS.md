@@ -476,3 +476,7 @@ v2.1.9 已删除 `enterFolderWithRecord`（条目级队列 ownerId=entryId）—
   对去注释后的源码断言关键调用点；新增同类启动期衔接必须同步加一条。
 - **禁止零断言用例**。环境不支持断言就删除并写清原因（如 Robolectric 不实现 LocaleManager 写入），不得留绿色空壳。
 - **涉及系统音量的改动必须覆盖"不穿越静音/勿扰"**，见 `VolumeBoostRingerIsolationTest`。
+- **全链路成对交付（v2.2.37）**：每个用户可见动作必须同时给出
+  A「页面事件 → 最终落点（prefs / Room / 闹钟 store / 真实播放器 / AudioManager）」与
+  B「库种子 → 页面展示」两条用例，统一用 `flow/FlowHarness`（真 Room + 真 VM + 真 ExoPlayer）。
+  只断言 VM 的 StateFlow 或 `PlaybackController` 字段不算覆盖。详见 `docs/testing-strategy.md`。
