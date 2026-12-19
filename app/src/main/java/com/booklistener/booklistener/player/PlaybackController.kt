@@ -88,6 +88,21 @@ object PlaybackController {
         player?.repeatMode = mode
     }
 
+    /**
+     * 从持久化设置恢复循环模式（v2.2.35）。
+     *
+     * 这是"界面显示列表循环、实际播完就停"的根因：UI 读 prefs、播放器读进程内的
+     * `_repeatMode`（默认 OFF），进程重启后两者不一致，而只有用户再点一次单选项才会同步。
+     * 播放器一 attach 就必须按设置对齐，不让播放器的状态源自"这次进程里有没有人点过"。
+     */
+    fun restoreRepeatMode(mode: Int) {
+        if (_repeatMode.value == mode) {
+            player?.repeatMode = mode
+            return
+        }
+        setRepeatMode(mode)
+    }
+
     // v2.0.1 播放速度：0.5x-2.0x 档位，实时作用于播放器（pitch 恒 1 不变调）
     private val _playbackSpeed = MutableStateFlow(1.0f)
     val playbackSpeed: StateFlow<Float> = _playbackSpeed.asStateFlow()
@@ -295,12 +310,26 @@ object PlaybackController {
         player?.seekTo(positionMs)
     }
 
+    /** 下一曲：队尾按循环模式决定回绕（列表回第一首，顺序不动） */
     fun next() {
-        player?.next()
+        val p = player ?: return
+        val target = RepeatNavigation.nextIndex(
+            p.currentMediaItemIndex,
+            p.mediaItemCount,
+            _repeatMode.value
+        ) ?: return
+        p.seekToDefaultPosition(target)
     }
 
+    /** 上一曲：队首按循环模式决定回绕（列表回最后一首，顺序不动） */
     fun previous() {
-        player?.previous()
+        val p = player ?: return
+        val target = RepeatNavigation.previousIndex(
+            p.currentMediaItemIndex,
+            p.mediaItemCount,
+            _repeatMode.value
+        ) ?: return
+        p.seekToDefaultPosition(target)
     }
 
     fun stop() {

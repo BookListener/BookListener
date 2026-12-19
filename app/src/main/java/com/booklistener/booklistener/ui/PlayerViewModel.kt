@@ -879,6 +879,8 @@ class PlayerViewModel @JvmOverloads constructor(
     init {
         // v2.2.33：「已播完」标记与播放层共用一份 SharedPreferences，进程内两处写入需同一实例
         PlaybackCompletionStore.init(getApplication())
+        // v2.2.35：循环模式立即对齐持久化设置，避免"设置页显示列表、播放器还是顺序"
+        PlaybackController.restoreRepeatMode(_repeatMode.value)
         // 启动同步缓存开关到数据源解析器（设置页改开关后由 setFullFileCacheEnabled 实时联动）
         repo.setFullFileCacheEnabled(_fullFileCacheEnabled.value)
         // v2.2.26：定时关闭计时器在播放层——恢复全局分钟数，并转发到点事件给 UI 提示

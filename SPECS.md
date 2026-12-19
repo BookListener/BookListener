@@ -61,6 +61,11 @@ v2.1.9 已删除 `enterFolderWithRecord`（条目级队列 ownerId=entryId）—
 - Slider 以档位索引为值（valueRange 0..6、steps 5），thumb 位置与档位刻度严格对齐，拖动吸附最近档（索引 roundToInt），松手应用并持久化。
 - 档位文字格式 "0.5x"/"1.0x"/"1.25x"/"1.75x"；当前档高亮（primary）+ 勾选，"当前 x.x x" 随拖动实时更新。
 
+### 5. 循环模式与队列边界（v2.2.35）
+- **循环模式的唯一事实源是持久化设置**：播放器 attach 时必须按 `RepeatSettingsStore.mode` 对齐（`PlaybackController.restoreRepeatMode`），UI 也从同一处读。此前的 bug 就是"UI 读 prefs、播放器读进程内默认 OFF"，重启后显示列表循环但播完就停。
+- **队尾/队首行为由循环模式决定**（`RepeatNavigation`，纯函数）：顺序模式不动作；列表模式队尾下一曲回第一首、队首上一曲回最后一首；单曲模式手动换曲照常，只是不环绕队列。禁止直接把边界交给 `Player.next()`。
+- 自动推进仍由 Media3 负责：列表模式在队尾自动回绕不停播；顺序模式播到最后一首结束即 `STATE_ENDED`（并按循环单位记「已播完」）。
+
 ---
 
 ## 三、数据库与作品规则
