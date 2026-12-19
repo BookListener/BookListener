@@ -89,6 +89,20 @@ object PlaybackController {
     }
 
     /**
+     * 服务启动的唯一入口：先把持久化设置灌进控制器，再 attach 播放器。
+     *
+     * 之所以做成单一入口：v2.2.35 修的 bug 就死在"设置 → 播放器"这一跳上——两处各自
+     * 赋值，谁都没错，但没有任何测试能钉住"起播放器时必须先读设置"。收敛成一个函数后，
+     * 这一跳可以整条链地被单测覆盖（见 RepeatModeWiringTest）。
+     */
+    fun attachFromSettings(context: android.content.Context, exoPlayer: ExoPlayer) {
+        restoreRepeatMode(com.booklistener.core.RepeatSettingsStore(context).mode.media3)
+        _playbackSpeed.value = com.booklistener.core.PlaybackSettingsStore(context).speed
+            .coerceIn(0.25f, 3f)
+        attach(exoPlayer)
+    }
+
+    /**
      * 从持久化设置恢复循环模式（v2.2.35）。
      *
      * 这是"界面显示列表循环、实际播完就停"的根因：UI 读 prefs、播放器读进程内的

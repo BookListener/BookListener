@@ -73,11 +73,8 @@ class MediaPlayService : MediaSessionService() {
         mediaSession = MediaSession.Builder(this, player)
             .setSessionActivity(sessionActivity)
             .build()
-        PlaybackController.attach(player)
-        // v2.2.35：循环模式以持久化设置为准（进程重启后播放器默认 OFF，会与设置页显示不一致）
-        PlaybackController.restoreRepeatMode(
-            com.booklistener.core.RepeatSettingsStore(this).mode.media3
-        )
+        // v2.2.35：唯一入口内先按持久化设置对齐循环模式，再 attach
+        PlaybackController.attachFromSettings(this, player)
         requestAudioFocus()
         // 保留 media3 provider：外部 controller（系统媒体中心）连接时接管通知
         setMediaNotificationProvider(

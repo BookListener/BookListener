@@ -84,7 +84,9 @@ object VolumeBoostController {
 
     /** 恢复：仅当当前音量仍是我们设的值才还原；用户手动改过则保留用户的值 */
     fun restore(context: Context? = null) {
-        val ctx = appContext ?: context?.applicationContext ?: return
+        // 显式传入的 context 优先：appContext 是进程级静态缓存，跨宿主重建（测试/多 Application）
+        // 时会指向旧实例，导致"拿着新 context 却读写旧 prefs"，还原静默失效。
+        val ctx = context?.applicationContext ?: appContext ?: return
         val p = prefs(ctx)
         val original = p.getInt(KEY_ORIGINAL, -1)
         val applied = p.getInt(KEY_APPLIED, -1)
@@ -120,6 +122,18 @@ object VolumeBoostController {
      * 还原上一次进程残留的补偿（进程被杀时来不及 restore）。
      * 本进程已经主动改过音量时跳过——那是正在播放的补偿，不能撤销。
      */
+    /**
+     * 仅测试用：清掉进程内"本次播放已补偿"标记与残留记录。
+     *
+     * 有了它，补测不必依赖用例执行顺序（原先单跑 restoreStale 能过、整类跑会因
+     * 上一条用例留下的 `appliedThisProcess` 被跳过，属于测试互相污染）。
+     */
+    internal fun resetForTest(context: Context) {
+        appliedThisProcess = false
+        appContext = null
+        prefs(context).edit().remove(KEY_ORIGINAL).remove(KEY_APPLIED).commit()
+    }
+
     fun restoreStale(context: Context) {
         if (appliedThisProcess) return
         restore(context)

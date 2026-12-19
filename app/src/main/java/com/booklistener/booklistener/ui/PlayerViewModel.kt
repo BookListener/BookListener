@@ -259,13 +259,14 @@ class PlayerViewModel @JvmOverloads constructor(
     }
 
     // ---- v2.0.1 播放速度：0.5 / 0.75 / 1.0 / 1.25 / 1.5 / 2.0 档位，持久化 ----
-    private val _playbackSpeed = MutableStateFlow(prefs.getFloat(KEY_PLAYBACK_SPEED, 1.0f))
+    private val playbackSettings = com.booklistener.core.PlaybackSettingsStore(getApplication())
+    private val _playbackSpeed = MutableStateFlow(playbackSettings.speed)
     val playbackSpeed: StateFlow<Float> = _playbackSpeed.asStateFlow()
 
     fun setPlaybackSpeed(speed: Float) {
         val v = speed.coerceIn(PlaybackSpeedTiers.MIN, PlaybackSpeedTiers.MAX)
         _playbackSpeed.value = v
-        prefs.edit().putFloat(KEY_PLAYBACK_SPEED, v).commit()
+        playbackSettings.speed = v
         PlaybackController.setPlaybackSpeed(v)
     }
 
@@ -869,7 +870,6 @@ class PlayerViewModel @JvmOverloads constructor(
         private const val KEY_REPEAT_MODE = "repeat_mode"
         private const val KEY_GLOBAL_SLEEP_MINUTES = "global_sleep_minutes"
         private const val KEY_FULL_FILE_CACHE = "full_file_cache"
-        private const val KEY_PLAYBACK_SPEED = "playback_speed"
         // v2.0.10：毛玻璃特效组件级开关（默认开启）
         private const val KEY_GLASS_ACTION_BAR = "glass_action_bar"
         private const val KEY_GLASS_PLAYER_PANEL = "glass_player_panel"
@@ -881,6 +881,8 @@ class PlayerViewModel @JvmOverloads constructor(
         PlaybackCompletionStore.init(getApplication())
         // v2.2.35：循环模式立即对齐持久化设置，避免"设置页显示列表、播放器还是顺序"
         PlaybackController.restoreRepeatMode(_repeatMode.value)
+        // v2.2.36：播放速度同样以持久化值为准，避免"界面 1.5x、声音 1.0x"
+        PlaybackController.setPlaybackSpeed(_playbackSpeed.value)
         // 启动同步缓存开关到数据源解析器（设置页改开关后由 setFullFileCacheEnabled 实时联动）
         repo.setFullFileCacheEnabled(_fullFileCacheEnabled.value)
         // v2.2.26：定时关闭计时器在播放层——恢复全局分钟数，并转发到点事件给 UI 提示
